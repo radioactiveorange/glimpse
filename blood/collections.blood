@@ -1,4 +1,5 @@
-/// Collections on disk: one JSON file each, in the folder and format the Python app uses.
+/// Collections on disk: one JSON file each, in the folder and format of the Python app that
+/// Glimpse was up to 1.7.1.
 namespace glimpse.collections
 
 /// A named set of image folders.

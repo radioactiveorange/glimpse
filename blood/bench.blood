@@ -1,31 +1,30 @@
-/// Times what the user waits for. `../bench/run.py` runs this next to the same steps in the Python
-/// app: `TREE OUT NAME=FOLDER...`, where `TREE` holds many files and each `FOLDER` holds photos.
-/// Prints lines of `name<TAB>value`, times in milliseconds. Unless `OUT` is `-`, it also describes
-/// what it found: the image lists as files in `OUT`, the photos as more lines.
+/// Times what the user waits for, with the photos of a folder:
+/// `blood run --release glimpse.bench.main -- FOLDER`. Prints the median of each step.
 namespace glimpse.bench
 
-/// Runs of each step that count. One more goes first and does not.
-const SAMPLES: u64 = 5
+/// Runs of each way to open the folder, after one that does not count.
+const OPENS: u64 = 5
+/// How many photos to show, spread evenly over the folder.
+const PHOTOS: u64 = 18
 
-pub fn main() fails { std.sys.IoError, image.Error } {
+pub fn main() -> u8 fails { std.sys.IoError, image.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        open_tree(args[0], args[1])?
-        for i in 2..args.len() {
-            let cut = args[i].find("=") ?? 0
-            show_photos(args[i][0..cut].clone(), args[i][cut + 1..args[i].len()].clone(), args[1] != "-")?
+        if args.len() != 1 || !glimpse.library.leads_to_dir(args[0]) {
+            std.sys.Stdio.eprintln("usage: glimpse.bench.main FOLDER")
+            return 1
         }
+        let paths = open(args[0])?
+        show(paths)?
+        0
     }
 }
 
-priv fn tell(name: str, value: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("$name\t$value\n")?
-}
-
-/// Prints the time since `start`, unless this is run 0.
-priv fn tell_time(name: str, run: u64, start: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
-    if run > 0 { tell(name, "$ms")? }
+/// Prints the median of `times`, which are in nanoseconds.
+priv fn tell(step: str, move times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    times.sort()
+    let ms = (times[times.len() / 2] / 10000).to_f64() / 100.0
+    std.sys.Stdio.write_out("$step: $ms ms\n")?
 }
 
 /// Gives one loader `work` and returns its last answer, as the app's window loop would get it.
@@ -42,18 +41,20 @@ priv fn answer(move work: glimpse.loader.Ask) -> Option<glimpse.loader.Answer> n
     last
 }
 
-/// Finds and orders the images under `tree`, and writes each list to `out` for comparison.
-priv fn open_tree(tree: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    for sort in [glimpse.library.Sort.Random, .Name, .Date] {
-        for run in 0..=SAMPLES {
+/// Finds the images under `folder`, in each order. Returns them sorted by path.
+priv fn open(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    for sort in [glimpse.library.Sort.Random, .Name, .Date, .Path] {
+        let times: Vec<u64> = []
+        for run in 0..=OPENS {
             let start = std.perf.now_ns()
-            let got = answer(.Scan { ticket: 1, roots: [tree.clone()], order: glimpse.library.Order { sort } })
-            tell_time("open_${sort.key()}", run, start)?
-            if run == 0 && out != "-" && got is .Some(.Scanned { images: .Some(found), .. }) {
-                std.sys.write_text(std.path.join(out, sort.key()), std.text.join(found, "\n"))?
-            }
+            let got = answer(.Scan { ticket: 1, roots: [folder.clone()], order: glimpse.library.Order { sort } })
+            if run > 0 { times.push(std.perf.now_ns() - start) }
+            if got is .Some(.Scanned { images: .Some(found), .. }) { paths = found.clone() }
         }
+        tell("open ${paths.len()} images, order ${sort.key()}", move times)?
     }
+    paths
 }
 
 /// The pixels `upload` in `main.blood` sends to the GPU for `img`, made in the same steps.
@@ -65,41 +66,40 @@ priv fn stage(a: glimpse.app.App, img: image.Image, gray: bool, across: bool) ->
     out
 }
 
-/// Shows the photos in `folder` one after the other, and changes each one once.
-priv fn show_photos(name: str, folder: str, check: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+/// Shows some of the photos in `paths` one after the other, and changes each one. Skips those that
+/// cannot be shown.
+priv fn show(paths: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
     let a = glimpse.app.App.new(1)
-    let paths = [std.path.join(folder, entry.name) for entry in std.sys.Fs.list(folder)?]
-    paths.sort()
-    for run in 0..paths.len() {
-        let start = std.perf.now_ns()
-        let got = answer(.Decode { path: paths[run].clone() })
+    let fresh: Vec<u64> = []
+    let ready: Vec<u64> = []
+    let gray: Vec<u64> = []
+    let flip: Vec<u64> = []
+    let count = std.num.min(paths.len(), PHOTOS)
+    for i in 0..count {
+        let path = paths[i * paths.len() / count].clone()
+        // Fills the file cache, so that the disk does not count.
+        let _ = answer(.Decode { path: path.clone() })
+        let t0 = std.perf.now_ns()
+        let got = answer(.Decode { path: move path })
         let .Some(.Decoded { shot: .Ok(shot), .. }) = move got else { continue }
-        let fresh = stage(a, shot.image, false, false)?
-        tell_time("$name/new", run, start)?
-
-        let ready = std.perf.now_ns()
-        let again = stage(a, shot.image, false, false)?
-        tell_time("$name/ready", run, ready)?
-
-        let graying = std.perf.now_ns()
-        let gray = stage(a, shot.image, true, false)?
-        tell_time("$name/gray", run, graying)?
-
-        let flipping = std.perf.now_ns()
-        let flipped = stage(a, shot.image, false, true)?
-        tell_time("$name/flip", run, flipping)?
-
-        let kept = fresh.pixels.len() + again.pixels.len() + gray.pixels.len() + flipped.pixels.len()
+        let kept = stage(a, shot.image, false, false)?.pixels.len()
+        let t1 = std.perf.now_ns()
+        kept += stage(a, shot.image, false, false)?.pixels.len()
+        let t2 = std.perf.now_ns()
+        kept += stage(a, shot.image, true, false)?.pixels.len()
+        let t3 = std.perf.now_ns()
+        kept += stage(a, shot.image, false, true)?.pixels.len()
+        let t4 = std.perf.now_ns()
         let _ = kept.black_box()
-        if check { tell("check $name/$run", describe(shot.image))? }
+        fresh.push(t1 - t0)
+        ready.push(t2 - t1)
+        gray.push(t3 - t2)
+        flip.push(t4 - t3)
     }
-}
-
-/// Size and average color, to compare with what the Python app decoded.
-priv fn describe(img: image.Image) -> str {
-    let sums: [u64; 3] = [0, 0, 0]
-    let n = img.pixels.len() / 4
-    for i in 0..n { for c in 0..3u64 { sums[c] += img.pixels[i * 4 + c].to_u64() } }
-    let mean = [sums[c].to_f64() / n.to_f64() for c in 0..3u64]
-    "${img.w} ${img.h} ${mean[0]} ${mean[1]} ${mean[2]}"
+    if fresh.is_empty() { return }
+    std.sys.Stdio.write_out("${fresh.len()} photos\n")?
+    tell("next photo, pressed right away", move fresh)?
+    tell("next photo after a pause, or back", move ready)?
+    tell("grayscale on", move gray)?
+    tell("flip", move flip)?
 }

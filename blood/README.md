@@ -1,7 +1,7 @@
-# Glimpse in Blood
+# Glimpse
 
-A port of the Python app in `../src` to [Blood](https://blood-lang.org/) 0.0.26. It reads and
-writes the same collection files, so both apps can be used side by side.
+The app, in [Blood](https://blood-lang.org/) 0.0.26. It reads and writes the same collection files as the Python app
+that Glimpse was up to 1.7.1.
 
 ## Run
 
@@ -52,17 +52,20 @@ settings file, and neither app reads the other's.
 | `countdown`, `viewport`, `strip`, `pixels` | timer, zoom and pan, history scrolling, image processing |
 | `form`, `menu`, `keys` | the collection form and viewing settings, the right-click menu, the shortcuts |
 | `app` | state and messages, with no file or GPU access |
-| `icons` | the button icons, with the shapes of `../icons` |
+| `icons` | the button icons |
 | `view`, `start` | what the window shows during a session, and before one |
 | `jobs` | saving, deleting and opening, as `app` asks for it |
 | `loader` | scanning and decoding on two worker threads |
 | `gallery`, `thumbs` | which images and thumbnails to read, keep and drop |
 | `main` | arguments, the window loop, textures |
-| `bench` | times each step for `../bench`, which compares the port with the Python app |
+| `bench` | times what the user waits for, see `../bench` |
 
 `app` never waits for a file. It says what it needs, `gallery` hands that to a loader, and `jobs.take`
 takes the answer. An answer that comes late, or after a cancel, changes nothing on screen or on disk.
 
-## Not ported yet
+## Missing
+
+The Python app had these:
 
 - Mouse back and forward buttons, which Blood's `ui` does not deliver.
+- A dialog to pick a folder, which Blood does not have on Linux.

@@ -1,6 +1,6 @@
 # Results
 
-Written by `run.py`. README.md says what each line means.
+The last comparison with the Python app. README.md says what each line means.
 
 2026-12-29, 13th Gen Intel(R) Core(TM) i5-13600KF, Linux 6.8.0-163-generic. Python 3.13.5, PySide6 6.9.1, JPEG through Pillow (TurboJPEG did not load). Blood 0.0.26, release build.
 

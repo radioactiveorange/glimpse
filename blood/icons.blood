@@ -1,5 +1,5 @@
-/// The pictures on the viewer's buttons. The shapes are those of `../icons`, which the Python app
-/// uses too. They are drawn at the size the screen needs, so they stay sharp at any scale.
+/// The pictures on the viewer's buttons. The shapes are those of the Python app
+/// that Glimpse was up to 1.7.1. They are drawn at the size the screen needs, so they stay sharp at any scale.
 namespace glimpse.icons
 
 @derive(Copy, Eq, Show)

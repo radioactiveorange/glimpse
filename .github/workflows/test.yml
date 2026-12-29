@@ -8,83 +8,32 @@ on:
 
 jobs:
   test:
-    name: Test on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: 0.0.26
+      # From SHA256SUMS.txt of that release.
+      BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.13'
-
-      - name: Install uv (Windows)
-        if: matrix.os == 'windows-latest'
+      - name: Install Blood
         run: |
-          powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
-          echo "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
-      - name: Install uv (Unix)
-        if: matrix.os != 'windows-latest'
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+      # The tests need no window and no GPU.
+      - name: Test
+        working-directory: blood
+        run: blood test
 
-      - name: Install system dependencies (Linux)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Check
+        working-directory: blood
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libegl1-mesa-dev \
-            libgl1-mesa-dev \
-            libxcb-image0 \
-            libxcb-keysyms1 \
-            libxcb-render-util0 \
-            libxcb-xkb1 \
-            libxkbcommon-x11-0 \
-            xvfb \
-            libturbojpeg-dev
-
-      - name: Install system dependencies (macOS)
-        if: matrix.os == 'macos-latest'
-        run: |
-          brew install jpeg-turbo
-
-      - name: Install system dependencies (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          choco install libjpeg-turbo --yes
-
-      - name: Install dependencies
-        run: |
-          uv sync
-
-      - name: Test core functionality
-        run: |
-          python test_imports.py
-
-      - name: Test GUI imports (Linux with virtual display)  
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          xvfb-run -a python -c "
-          from src.ui.main_window import GlimpseViewer
-          from src.version import get_version
-          print(f'GUI imports successful on Linux with virtual display')
-          print(f'Glimpse v{get_version()} - Full GUI test passed')
-          "
-
-      - name: Test GUI imports (Windows/macOS)
-        if: matrix.os != 'ubuntu-latest' 
-        run: |
-          python -c "
-          from src.ui.main_window import GlimpseViewer
-          from src.version import get_version
-          print(f'GUI imports successful on ${{ matrix.os }}')
-          print(f'Glimpse v{get_version()} - Full GUI test passed')
-          "
+          blood check
+          blood lint

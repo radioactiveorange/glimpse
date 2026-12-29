@@ -1,5 +1,5 @@
-/// The choices that last from one run to the next, in a JSON file of the port's own. The keys and
-/// values are the ones the Python app uses in its settings.
+/// The choices that last from one run to the next, in a JSON file. The keys and values are the
+/// ones of the Python app that Glimpse was up to 1.7.1.
 namespace glimpse.settings
 
 @derive(Eq, Show, std.Json)

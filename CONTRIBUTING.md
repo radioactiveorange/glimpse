@@ -2,7 +2,7 @@
 
 ## Commit Message Format
 
-This project uses [Conventional Commits](https://www.conventionalcommits.org/) for automatic semantic versioning and changelog generation.
+This project uses [Conventional Commits](https://www.conventionalcommits.org/) so that versions and the changelog can be made from them.
 
 ### Format
 ```
@@ -37,33 +37,16 @@ docs: update installation instructions
 chore: update dependencies
 ```
 
-## Release Process
+## Releases
 
-Releases are automated using GitHub Actions:
+There are none at the moment. The workflow that built and published them was for the earlier Python app, and went away
+with it. It comes back once the Blood version has a package. Until then a merge to `main` publishes nothing.
 
-1. **Push to main**: Commits are analyzed for semantic versioning
-2. **Version bump**: Automatic version increment based on commit types
-3. **Changelog**: Auto-generated from commit messages
-4. **Cross-platform builds**: Windows, Linux, and macOS binaries created
-5. **GitHub release**: Automatic release with downloadable assets
+## Development workflow
 
-## Development Workflow
+1. Create a branch: `git checkout -b feat/my-feature`
+2. Make your changes, and run the tests in `blood/`: `blood test`
+3. Before you commit, run `blood check` and `blood lint`
+4. Push the branch and open a pull request. The same commands run there.
 
-1. Create feature branch: `git checkout -b feat/my-feature`
-2. Make changes with conventional commits
-3. Push branch: `git push origin feat/my-feature`
-4. Create Pull Request
-5. CI tests run automatically
-6. After merge to main, release is automatically created if needed
-
-## Building Locally
-
-```bash
-# Install dependencies
-uv pip install pyside6 pyinstaller
-
-# Build executable
-pyinstaller glimpse.spec
-
-# Output in dist/ folder
-```
+[blood/README.md](blood/README.md) says how to build and run the app.
