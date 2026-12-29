@@ -1,0 +1,180 @@
+/// Carries out the jobs that need files but no window, and takes what the loaders answer.
+namespace glimpse.jobs
+
+pub struct Places {
+    /// The folder that holds the collection files.
+    pub collections: str
+    /// The user's home folder, empty when there is none.
+    pub home: str
+    /// The settings file, empty when there is nowhere to keep one.
+    pub settings: str
+}
+
+const NOT_A_FOLDER: str = "is not a folder."
+
+/// Does `a.job` and clears it. Saving and starting only begin here: they need the images counted or
+/// found first, and `finish` does the rest.
+pub fn run(mut a: glimpse.app.App, at: Places) needs { std.sys.Fs, std.sys.Process } {
+    let job = a.job
+    a.job = .Nothing
+    match job {
+        .AddFolder => add_folder(mut a, at.home)
+        .Save => save(mut a, at)
+        .Delete => delete(mut a, at.collections)
+        .Start => start(mut a, at.home)
+        .Reveal => reveal(mut a)
+        .Nothing => {}
+    }
+}
+
+/// Opens the folder of the current image in the file manager, which outlives this app.
+priv fn reveal(mut a: glimpse.app.App) needs { std.sys.Process } {
+    let path = if a.session.current() is .Some(p) { p.to_owned() } else { return }
+    let cmd = opener(std.os.target(), std.path.parent_in(std.path.host_flavor(), path) ?? path)
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true }
+    let started = try std.sys.spawn_io(cmd, how)
+    match move started {
+        .Ok(child) => {
+            let left = std.sys.IoChild.detach(move child)
+            match move left {
+                .Ok(_) => {}
+                .Err(std.sys.IoDetachError { child, error: _ }) => std.sys.IoChild.abort(move child)
+            }
+        }
+        .Err(e) => {
+            a.problem = "${cmd.program} did not start: ${e.kind.message()}."
+            a.over = .Problem
+        }
+    }
+}
+
+/// The command that shows `folder` on `os`.
+pub fn opener(os: std.os.Os, folder: str) -> std.sys.Command {
+    let cmd = std.sys.command(match os {
+        .MacOs => "open"
+        .Windows => "explorer"
+        _ => "xdg-open"
+    })
+    cmd.args.push(folder.clone())
+    cmd
+}
+
+/// The folder `text` names, or `None` with the reason in `a.problem`.
+priv fn folder(mut a: glimpse.app.App, text: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = glimpse.library.full_path(text, home) else {
+        a.problem = "Type the full path of a folder, such as /home/me/Pictures or ~/Pictures."
+        return .None
+    }
+    if !glimpse.library.leads_to_dir(path) {
+        a.problem = "$path $NOT_A_FOLDER"
+        return .None
+    }
+    .Some(path)
+}
+
+priv fn add_folder(mut a: glimpse.app.App, home: str) needs { std.sys.Fs } {
+    a.problem = ""
+    let entry = a.form.entry.clone()
+    if folder(mut a, entry, home) is .Some(path) && !a.form.add(path) {
+        a.problem = "$path is already in the list."
+    }
+}
+
+/// Checks the form and counts its images. A folder that was typed but not added counts as added.
+priv fn save(mut a: glimpse.app.App, at: Places) needs { std.sys.Fs } {
+    a.problem = ""
+    if !a.form.entry.trim().is_empty() { add_folder(mut a, at.home) }
+    if a.problem.is_empty() { a.problem = a.form.problem() }
+    if a.problem.is_empty() && taken(a.form, at.collections) {
+        a.problem = glimpse.collections.Error.Exists { name: a.form.name.trim() }.message()
+    }
+    if a.problem.is_empty() { a.look_in(a.form.folders.clone(), glimpse.library.Order {}) }
+}
+
+priv fn taken(f: glimpse.form.Form, dir: str) -> bool needs { std.sys.Fs } {
+    let name = f.name.trim()
+    if f.old is .Some(old) { glimpse.collections.blocked(dir, old.name, name) } else { glimpse.collections.exists(dir, name) }
+}
+
+/// Writes the form as a collection of `count` images.
+priv fn store(mut a: glimpse.app.App, count: u64, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    let c = a.form.collection(count, glimpse.collections.timestamp())
+    let result = if a.form.old is .Some(old) {
+        try glimpse.collections.replace(dir, old.name, c)
+    } else {
+        try glimpse.collections.create(dir, c)
+    }
+    if result is .Err(e) { a.problem = e.message(); return }
+    a.refresh(glimpse.collections.list(dir), c.name)
+    a.screen = .List
+}
+
+priv fn delete(mut a: glimpse.app.App, dir: str) needs { std.sys.Fs } {
+    let .Some(i) = a.selected else { return }
+    if (try glimpse.collections.remove(dir, a.collections[i].name)) is .Err(e) { a.problem = e.message(); return }
+    a.refresh(glimpse.collections.list(dir), "")
+}
+
+/// Checks the viewing settings and looks for the images.
+priv fn start(mut a: glimpse.app.App, home: str) needs { std.sys.Fs } {
+    a.problem = ""
+    if a.setup.interval().is_none() { a.problem = glimpse.form.range(); return }
+    if a.setup.collection is .Some(i) {
+        a.look_in(a.collections[i].paths.clone(), a.setup.order)
+        return
+    }
+    let typed = a.setup.folder.clone()
+    if folder(mut a, typed, home) is .Some(path) {
+        a.setup.folder = path.clone()
+        a.look_in([move path], glimpse.library.Order {})
+    }
+}
+
+/// Starts the session the viewing settings describe.
+priv fn view(mut a: glimpse.app.App, move images: Vec<str>, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    if a.setup.collection is .Some(i) { view_collection(mut a, i, move images, dir) } else {
+        a.last_folder = a.setup.folder.clone()
+        a.begin(glimpse.library.base_name(a.last_folder), move images, true)
+    }
+    a.pace(a.setup.interval() ?? 0)
+}
+
+/// Views collection `i` in the order of the viewing settings, and records in its file that it was
+/// used.
+priv fn view_collection(mut a: glimpse.app.App, i: u64, move images: Vec<str>, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    let c = a.collections[i].clone()
+    c.last_used = .Some(glimpse.collections.timestamp())
+    c.image_count = images.len()
+    let saved = try glimpse.collections.save(dir, c)
+    a.begin(c.name, move images, a.setup.order.sort == .Random)
+    a.refresh(glimpse.collections.list(dir), c.name)
+    if saved is .Err(e) { a.problem = e.message() }
+}
+
+/// Takes an answer from a loader. The end of a scan finishes the save or the start that asked for
+/// it, unless it was cancelled or replaced since.
+pub fn take(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, move answer: glimpse.loader.Answer, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    match move answer {
+        .Found { ticket, count } => if a.scan is .Some(scan) && scan.ticket == ticket { a.found = count }
+        .Decoded { path, shot } => {
+            a.thumbs.put(path, if shot is .Ok(s) { .Some(s.small.clone()) } else { .None })
+            g.keep(a, path, move shot)
+        }
+        .Sketched { path, small } => {
+            g.sketched()
+            a.thumbs.put(path, move small)
+        }
+        .Scanned { ticket, images } => {
+            g.scanned()
+            let ours = if a.scan is .Some(scan) { scan.ticket == ticket } else { false }
+            if !ours { return }
+            a.scan = .None
+            let .Some(found) = move images else { return }
+            if a.screen == .Form { store(mut a, found.len(), dir) } else {
+                g.forget()
+                a.thumbs.forget()
+                view(mut a, move found, dir)
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+namespace glimpse.collections
+
+const PYTHON_FILE: str = r#"{
+  "name": "Trips",
+  "paths": [
+    "/photos/été"
+  ],
+  "created_date": "2026-05-01T10:20:30.123456",
+  "last_used": null,
+  "image_count": 3,
+  "sort_method": "name",
+  "sort_descending": true
+}"#
+
+priv fn sample(name: str, last_used: Option<str>) -> Collection {
+    Collection { name: name.clone(), paths: ["/photos"], created_date: .None, last_used: last_used.clone() }
+}
+
+test "reads a file the Python app wrote and writes the same text back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.write_text("/c/Trips.json", PYTHON_FILE)?
+        let c = read("/c/Trips.json")?
+        assert c.name == "Trips"
+        assert c.paths[0] == "/photos/été"
+        assert c.last_used.is_none()
+        assert c.order() == glimpse.library.Order { sort: .Name, descending: true }
+        save("/c", c)?
+        assert std.sys.Fs.read_text("/c/Trips.json")? == PYTHON_FILE
+    }
+}
+
+test "file names drop characters that are unsafe in a path" {
+    assert file_for("/c", "../a/b: c_d-1") == "/c/ab c_d-1.json"
+    assert file_for("/c", " Été ") == "/c/Été.json"
+}
+
+test "create refuses a taken name, also one that differs only in punctuation" {
+    provide { std.sys.MemFs } {
+        create("/c", sample("Trip", .None))?
+        assert exists("/c", "Trip")
+        assert (try create("/c", sample("Trip", .None))).is_err()
+        assert (try create("/c", sample("Trip!", .None))).is_err()
+        assert list("/c").len() == 1
+    }
+}
+
+test "a name needs a letter or digit" {
+    assert usable_name("É") && usable_name("- 7")
+    assert !usable_name("") && !usable_name("!?") && !usable_name(" - _")
+}
+
+priv fn names(dir: str) -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    let out = [e.name.clone() for e in entries]
+    out.sort()
+    std.text.join(out, ",")
+}
+
+test "replace moves a renamed collection to its new file" {
+    provide { std.sys.MemFs } {
+        save("/c", sample("Trip", .None))?
+        replace("/c", "Trip", sample("Tour", .None))?
+        assert names("/c") == "Tour.json"
+    }
+}
+
+test "replace keeps the file when both names share it" {
+    provide { std.sys.MemFs } {
+        save("/c", sample("Trip", .None))?
+        replace("/c", "Trip", sample("Trip!", .None))?
+        assert names("/c") == "Trip.json"
+        assert read("/c/Trip.json")?.name == "Trip!"
+    }
+}
+
+test "replace refuses to overwrite a third collection" {
+    provide { std.sys.MemFs } {
+        save("/c", sample("Trip", .None))?
+        save("/c", sample("Tour", .None))?
+        assert (try replace("/c", "Trip", sample("Tour", .None))).is_err()
+        assert names("/c") == "Tour.json,Trip.json"
+        assert read("/c/Tour.json")?.name == "Tour"
+    }
+}
+
+test "list puts the most recently used first and skips broken files" {
+    provide { std.sys.MemFs } {
+        save("/c", sample("never", .None))?
+        save("/c", sample("old", .Some("2026-01-01T00:00:00")))?
+        save("/c", sample("new", .Some("2026-12-01T00:00:00")))?
+        std.sys.write_text("/c/broken.json", "{")?
+        std.sys.write_text("/c/notes.txt", "{}")?
+        let names = [c.name.clone() for c in list("/c")]
+        assert std.text.join(names, ",") == "new,old,never"
+    }
+}
+
+test "remove deletes the file and accepts one that is gone" {
+    provide { std.sys.MemFs } {
+        save("/c", sample("x", .None))?
+        remove("/c", "x")?
+        assert !exists("/c", "x")
+        remove("/c", "x")?
+    }
+}
+
+test "a missing folder lists nothing" {
+    provide { std.sys.MemFs } { assert list("/none").is_empty() }
+}

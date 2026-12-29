@@ -1,0 +1,237 @@
+/// Drives the real view and state through a window with no screen.
+namespace glimpse.view
+
+priv fn step(mut a: glimpse.app.App, move msg: glimpse.app.Msg, move cmds: ui.Cmds<glimpse.app.Msg>) -> ui.Cmds<glimpse.app.Msg> {
+    on(mut a, move msg, mut cmds)
+    move cmds
+}
+
+priv fn paint_app(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) { draw(ui.app.MAIN, a, mut v) }
+
+priv fn session() -> glimpse.app.App {
+    let a = glimpse.app.App.new(3)
+    a.begin("Trip", ["/t/a.png", "/t/b.png", "/t/c.png"], false)
+    a.extent = glimpse.viewport.Extent { w: 4000, h: 3000 }
+    a.picture = "/t/a.png"
+    a
+}
+
+priv fn open_scene(a: glimpse.app.App) -> ui.Scene<glimpse.app.Msg> {
+    let w = ui.Scene.open<glimpse.app.Msg>(256, 1000.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+    w
+}
+
+priv fn press(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut a, .Key { key, mods }, paint_app, step)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+}
+
+priv fn on_screen(a: glimpse.app.App) -> str { if a.session.current() is .Some(p) { p.to_owned() } else { "-" } }
+
+test "arrow keys walk the session" {
+    let a = session()
+    let w = open_scene(a)
+    press(mut w, mut a, .Right, ui.Mods {})
+    assert on_screen(a) == "/t/b.png"
+    press(mut w, mut a, .Left, ui.Mods {})
+    assert on_screen(a) == "/t/a.png"
+}
+
+test "letter keys change the picture and Ctrl zooms" {
+    let a = session()
+    let w = open_scene(a)
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods {})
+    press(mut w, mut a, .Char { ch: 'f' }, ui.Mods {})
+    press(mut w, mut a, .Char { ch: 'b' }, ui.Mods {})
+    press(mut w, mut a, .Char { ch: 'h' }, ui.Mods {})
+    assert a.gray && a.flipped_across && a.background == .Gray && a.history
+    press(mut w, mut a, .Char { ch: '=' }, ui.Mods { cmd: true })
+    assert a.viewport.tenths == 11
+    press(mut w, mut a, .Char { ch: '0' }, ui.Mods { cmd: true })
+    assert a.viewport.tenths == 10
+}
+
+test "space starts and pauses the timer, which turns the page when it runs out" {
+    let a = session()
+    let w = open_scene(a)
+    a.countdown.set_interval(2)
+    press(mut w, mut a, .Space, ui.Mods {})
+    assert a.countdown.state == .Running
+    a.update(.Second)
+    a.update(.Second)
+    assert on_screen(a) == "/t/b.png"
+    press(mut w, mut a, .Space, ui.Mods {})
+    assert a.countdown.state == .Paused
+}
+
+test "dragging pans and the wheel zooms" {
+    let a = session()
+    let w = open_scene(a)
+    w.input_with(mut a, .Down { x: 500.0, y: 300.0 }, paint_app, step)
+    w.input_with(mut a, .Move { x: 540.0, y: 280.0 }, paint_app, step)
+    assert a.viewport.pan_x == 40 && a.viewport.pan_y == -20
+    w.input_with(mut a, .Up { x: 540.0, y: 280.0 }, paint_app, step)
+    assert a.grab.is_none()
+    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: -20.0 }, paint_app, step)
+    assert a.viewport.tenths == 11
+    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: 20.0 }, paint_app, step)
+    assert a.viewport.tenths == 10
+}
+
+test "the control bar works by click and hides when idle" {
+    let a = session()
+    let w = open_scene(a)
+    let bar = ui.key("viewer").child("main").child("stage").child("overlay").child("place").child("controls")
+    w.input_with(mut a, .Activate { id: bar.child("Next").child("button") }, paint_app, step)
+    assert on_screen(a) == "/t/b.png"
+    for _i in 0..3 { a.update(.Second) }
+    assert !a.controls_shown()
+    a.update(.Stir)
+    assert a.controls_shown()
+}
+
+test "Escape opens the collection list and returns to the session" {
+    let a = session()
+    let w = open_scene(a)
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.screen == .List
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.screen == .Viewer
+}
+
+test "an empty folder says so" {
+    let a = glimpse.app.App.new(1)
+    a.begin("Empty", [], true)
+    assert a.notice == "No images found in Empty."
+}
+
+/// Where the image is on screen, rounded to whole points: left, top, width, height.
+priv fn image_rect(a: glimpse.app.App) -> (i64, i64, i64, i64) {
+    let w = open_scene(a)
+    let id = ui.key("viewer").child("main").child("stage").child("center").child("down").child("image")
+    let r = w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+    (r.x.to_i64(), r.y.to_i64(), r.w.to_i64(), r.h.to_i64())
+}
+
+test "the image is centered at fit" {
+    // 4000 x 3000 in a 988 x 688 stage inside a 1000 x 700 window.
+    assert image_rect(session()) == (41, 6, 917, 688)
+}
+
+test "a zoomed image stays centered past the window edges, and follows the pan" {
+    let a = session()
+    a.viewport.tenths = 20
+    assert image_rect(a) == (-417, -338, 1834, 1376)
+    a.viewport.pan_x = 100
+    a.viewport.pan_y = -60
+    assert image_rect(a) == (-317, -398, 1834, 1376)
+}
+
+test "the history panel takes its width from the stage" {
+    let a = session()
+    a.history = true
+    let (x, _, w, _) = image_rect(a)
+    assert x == 6 && w == 808
+}
+
+priv fn row_rect(w: ui.Scene<glimpse.app.Msg>, i: u64) -> Option<ui.Rect> {
+    w.rect_of(ui.key("viewer").child("main").child("history").child("rows").index(i))
+}
+
+test "the history panel follows the newest image, scrolls on the wheel and jumps on a click" {
+    let a = glimpse.app.App.new(3)
+    a.begin("Trip", ["/t/$i.png" for i in 0..400], false)
+    a.history = true
+    for _i in 1..300 { a.update(.Next) }
+    let w = open_scene(a)
+    assert a.session.position() == 299 && row_rect(w, 299).is_some() && row_rect(w, 0).is_none()
+    if row_rect(w, 299) is .Some(r) { assert r.y >= 0.0 && r.y + r.h <= 700.0 }
+    // Only what is in view gets drawn.
+    let drawn: u64 = 0
+    for i in 0..300 { if row_rect(w, i).is_some() { drawn += 1 } }
+    assert drawn <= 14
+    w.input_with(mut a, .Wheel { x: 900.0, y: 300.0, dx: 0.0, dy: -100000.0, phase: .None, momentum_phase: .None, precise: false }, paint_app, step)
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+    assert row_rect(w, 0).is_some() && row_rect(w, 299).is_none() && a.viewport.tenths == 10
+    let .Some(r) = row_rect(w, 2) else { fail std.NotFound {} }
+    w.input_with(mut a, .Down { x: r.x + 80.0, y: r.y + 20.0 }, paint_app, step)
+    w.input_with(mut a, .Up { x: r.x + 80.0, y: r.y + 20.0 }, paint_app, step)
+    assert on_screen(a) == "/t/2.png"
+    // The rows in view stay put, because the row is among them.
+    assert a.rows().first == 0
+}
+
+test "when the timer turns the page, the changes to the image are undone, and pausing keeps them" {
+    let a = session()
+    a.countdown.set_interval(5)
+    a.update(.TogglePause)
+    a.update(.ZoomIn)
+    a.update(.FlipAcross)
+    a.update(.FlipDown)
+    a.update(.ToggleGray)
+    a.viewport.pan_x = 9
+    for _i in 0..4 { a.update(.Second) }
+    assert on_screen(a) == "/t/a.png" && a.gray && a.viewport.tenths == 11
+    a.update(.Second)
+    assert on_screen(a) == "/t/b.png"
+    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport.tenths == 10 && a.viewport.pan_x == 0
+    // Going on by hand keeps them.
+    a.update(.ToggleGray)
+    a.update(.Next)
+    assert a.gray
+}
+
+priv fn icon_rect(w: ui.Scene<glimpse.app.Msg>, key: str) -> Option<ui.Rect> {
+    w.rect_of(ui.key("viewer").child("main").child("stage").child("overlay").child("place").child("controls").child(key).child("face").child("icon"))
+}
+
+/// Whether `points` is a whole number of pixels, give or take the 64ths that layout works in.
+priv fn on_pixel(points: f32, scale: f32) -> bool {
+    let px = points * scale
+    (px - px.round()).abs() < 0.07
+}
+
+test "icons are equally large and sit on whole pixels, at any scale and window size" {
+    for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+        for wide in [1000u64, 1001, 1003, 777] {
+            for timed in [false, true] {
+                let a = session()
+                a.scale = scale
+                // Window sizes are whole pixels.
+                let w_pt = (wide.to_f32() * scale).round() / scale
+                a.window = glimpse.viewport.Extent { w: wide, h: 700 }
+                if timed { a.countdown.start() }
+                let w = ui.Scene.open<glimpse.app.Msg>(256, w_pt, 700.0)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+                let keys: Vec<str> = if timed { ["Previous", "Play", "Stop", "Next", "Zoom out", "Zoom in"] } else { ["Previous", "Play", "Next", "Zoom out", "Zoom in"] }
+                let first: Option<ui.Rect> = .None
+                for key in keys {
+                    let .Some(r) = icon_rect(w, key) else { fail std.NotFound {} }
+                    assert on_pixel(r.x, scale) && on_pixel(r.y, scale) && on_pixel(r.w, scale)
+                    assert r.w == r.h && (r.w - 18.0).abs() <= 1.0
+                    if first is .Some(f) { assert r.w == f.w && r.y == f.y } else { first = .Some(r) }
+                }
+            }
+        }
+    }
+}
+
+test "the buttons do what their icons say" {
+    let a = session()
+    let w = open_scene(a)
+    let press_icon = ["Next", "Zoom in", "Play"]
+    for key in press_icon {
+        let .Some(r) = icon_rect(w, key) else { fail std.NotFound {} }
+        w.input_with(mut a, .Down { x: r.x + 9.0, y: r.y + 9.0 }, paint_app, step)
+        w.input_with(mut a, .Up { x: r.x + 9.0, y: r.y + 9.0 }, paint_app, step)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+    }
+    assert on_screen(a) == "/t/b.png" && a.viewport.tenths == 11 && a.countdown.state == .Running
+}

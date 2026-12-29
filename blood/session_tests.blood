@@ -1,0 +1,81 @@
+namespace glimpse.session
+
+priv fn on_screen(s: Session) -> str { if s.current() is .Some(p) { p.to_owned() } else { "-" } }
+
+test "a shuffled session shows every image once before it repeats" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let s = Session.new(["a", "b", "c", "d"], true)
+    let seen: Set<str> = Set.new()
+    for _i in 0..4 { assert s.forward(mut rng); assert seen.insert(on_screen(s)) }
+    assert s.trail().len() == 4
+    assert s.forward(mut rng)
+    assert s.trail().len() == 1
+}
+
+test "an ordered session follows its order and wraps" {
+    let rng = std.rand.seeded(0)
+    let s = Session.new(["a", "b"], false)
+    let order = ""
+    for _i in 0..3 { let _ = s.forward(mut rng); order.push(on_screen(s)) }
+    assert order == "aba"
+}
+
+test "back and forward walk the trail without drawing" {
+    let rng = std.rand.seeded(0)
+    let s = Session.new(["a", "b", "c"], false)
+    for _i in 0..3 { let _ = s.forward(mut rng) }
+    assert s.back() && s.back()
+    assert on_screen(s) == "a"
+    assert !s.back()
+    assert s.forward(mut rng)
+    assert on_screen(s) == "b"
+    assert s.trail().len() == 3
+}
+
+test "drawing from the middle drops the trail ahead" {
+    let rng = std.rand.seeded(0)
+    let s = Session.new(["a", "b", "c", "d"], false)
+    for _i in 0..3 { let _ = s.forward(mut rng) }
+    assert s.jump(0)
+    assert s.draw(mut rng)
+    assert on_screen(s) == "d"
+    assert s.trail().len() == 2
+    assert !s.jump(2)
+}
+
+test "one image, and none at all" {
+    let rng = std.rand.seeded(0)
+    let one = Session.new(["a"], true)
+    assert one.forward(mut rng) && one.forward(mut rng)
+    assert one.trail().len() == 1
+    let none = Session.new([], true)
+    assert !none.forward(mut rng)
+    assert none.current().is_none()
+}
+
+test "the upcoming image is the one that comes" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let s = Session.new(["a", "b", "c", "d"], true)
+    for _i in 0..9 {
+        let next = s.upcoming(mut rng)
+        assert next.is_some() && s.upcoming(mut rng) == next
+        assert s.forward(mut rng) && next == .Some(on_screen(s))
+    }
+    assert s.jump(0)
+    assert s.upcoming(mut rng) == .Some(s.trail()[std.num.min(1, s.trail().len() - 1)].clone()) || s.trail().len() == 1
+    let ordered = Session.new(["a", "b"], false)
+    assert ordered.upcoming(mut rng) == .Some("a")
+    assert ordered.forward(mut rng) && ordered.upcoming(mut rng) == .Some("b")
+    let none = Session.new([], true)
+    assert none.upcoming(mut rng).is_none()
+}
+
+test "looking ahead does not repeat an image before every one was seen" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let s = Session.new(["a", "b", "c", "d"], true)
+    let seen: Set<str> = Set.new()
+    for _i in 0..4 {
+        let _ = s.upcoming(mut rng)
+        assert s.forward(mut rng) && seen.insert(on_screen(s))
+    }
+}

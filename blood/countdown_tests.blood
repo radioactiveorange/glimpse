@@ -1,0 +1,31 @@
+namespace glimpse.countdown
+
+test "fires once per interval" {
+    let c = Countdown { interval: 3 }
+    c.start()
+    assert !c.tick() && !c.tick()
+    assert c.remaining == 1
+    assert c.tick()
+    assert c.remaining == 3
+}
+
+test "paused and off timers do not count" {
+    let c = Countdown { interval: 2 }
+    assert !c.tick()
+    c.toggle()
+    assert c.state == .Running
+    c.toggle()
+    assert c.state == .Paused && !c.tick() && c.remaining == 2
+    c.toggle()
+    assert !c.tick() && c.tick()
+    c.stop()
+    assert c.state == .Off && c.remaining == 0
+}
+
+test "a new interval is at least a second and starts the count again" {
+    let c = Countdown { interval: 10 }
+    c.start()
+    let _ = c.tick()
+    c.set_interval(0)
+    assert c.interval == 1 && c.remaining == 1 && c.tick()
+}

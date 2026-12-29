@@ -1,0 +1,49 @@
+namespace glimpse.strip
+
+/// First row, end and the first row's offset.
+priv fn at(s: Strip, space: Space) -> (u64, u64, i64) {
+    let r = s.shown(space)
+    (r.first, r.end, r.top.to_i64())
+}
+
+test "only the rows in view are drawn" {
+    let space = Space { rows: 1000, height: 560 }
+    let s = Strip.new()
+    assert at(s, space) == (0, 12, 0)
+    s.scroll(100 * 64, space)
+    assert at(s, space) == (1, 13, -44)
+    s.scroll(-500 * 64, space)
+    assert at(s, space) == (0, 12, 0)
+    s.scroll(1_000_000_000, space)
+    assert at(s, space) == (990, 1000, 0)
+}
+
+test "small steps add up" {
+    let space = Space { rows: 100, height: 560 }
+    let s = Strip.new()
+    for _i in 0..256 { s.scroll(16, space) }
+    assert at(s, space) == (1, 13, -8)
+}
+
+test "following a row scrolls no more than needed" {
+    let space = Space { rows: 100, height: 560 }
+    let s = Strip.new()
+    s.follow(9, space)
+    assert at(s, space) == (0, 12, 0)
+    s.follow(10, space)
+    assert at(s, space) == (1, 13, 0)
+    s.follow(5, space)
+    assert at(s, space) == (1, 13, 0)
+    s.follow(0, space)
+    assert at(s, space) == (0, 12, 0)
+}
+
+test "a short trail does not scroll, and a trail that shrank stays in view" {
+    let s = Strip.new()
+    s.scroll(9999 * 64, Space { rows: 3, height: 560 })
+    assert at(s, Space { rows: 3, height: 560 }) == (0, 3, 0)
+    s.scroll(9999 * 64, Space { rows: 100, height: 560 })
+    assert at(s, Space { rows: 12, height: 560 }) == (2, 12, 0)
+    assert at(s, Space { rows: 0, height: 560 }) == (0, 0, 0)
+    assert at(s, Space { rows: 4, height: 0 }) == (4, 4, 0)
+}

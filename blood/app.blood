@@ -1,0 +1,447 @@
+/// The viewer's state, and what each message does to it. Nothing here touches files or the GPU:
+/// it leaves a `Job` for `main` to carry out.
+namespace glimpse.app
+
+pub const HISTORY_WIDTH: u64 = 180
+pub const MARGIN: u64 = 6
+/// Side of the buttons over the image, and the space around the icon in one.
+pub const BUTTON: f32 = 32.0
+const ICON_INSET: f32 = 7.0
+/// Seconds without pointer movement before the controls hide.
+const IDLE_LIMIT: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Background { Black, Gray, Adaptive }
+
+/// The name the settings file and the menu use.
+pub fn Background.label(b: Background) -> str {
+    match b {
+        .Black => "Black"
+        .Gray => "Gray"
+        .Adaptive => "Adaptive Color"
+    }
+}
+
+/// Work that needs files or another program.
+@derive(Copy, Eq, Show)
+pub enum Job { Nothing, AddFolder, Save, Delete, Start, Reveal }
+
+/// What fills the window. `Delete` is the list with a question over it.
+@derive(Copy, Eq, Show)
+pub enum Screen { Viewer, List, Delete, Form, Setup }
+
+/// What lies over the viewer.
+@derive(Copy, Eq, Show)
+pub enum Over { Nothing, Menu(glimpse.menu.Menu), Shortcuts, Interval, Problem }
+
+/// A search for images that a loader runs. Until it ends, the form or the settings that asked for
+/// it stay as they are.
+pub struct Scan {
+    pub ticket: u64
+    pub roots: Vec<str>
+    pub order: glimpse.library.Order
+}
+
+/// Polls to wait before showing that something is loading. Shorter waits go unmentioned.
+pub const PATIENCE: u64 = 10
+
+/// A text field that can take the keyboard.
+@derive(Copy, Eq, Show)
+pub enum Field { Name, Entry, Folder, Seconds, Interval }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// Switches between the viewer and the list.
+    Switch
+    /// Leaves a form or a question for the list.
+    Cancel
+    Select(u64)
+    NewCollection
+    EditCollection
+    AskDelete
+    Delete
+    Name(str)
+    Entry(str)
+    AddFolder
+    DropFolder(u64)
+    SortBy(glimpse.library.Sort)
+    Descending(bool)
+    Save
+    OpenCollection
+    OpenFolder
+    Folder(str)
+    Timer(glimpse.form.Timer)
+    Seconds(str)
+    Start
+    Previous
+    Next
+    Jump(u64)
+    TogglePause
+    StopTimer
+    Second
+    ZoomIn
+    ZoomOut
+    ResetZoom
+    Grab { x: i64, y: i64 }
+    Drag { x: i64, y: i64 }
+    Drop
+    Stir
+    FlipAcross
+    FlipDown
+    ToggleGray
+    CycleBackground
+    ToggleHistory
+    Random
+    ResetPan
+    SetBackground(Background)
+    SetInterval(u64)
+    /// Asks for an interval of any length.
+    AskInterval
+    /// Uses the interval that was typed.
+    TakeInterval
+    /// Shows the image's folder in the file manager.
+    Reveal
+    OpenMenu(glimpse.menu.Menu)
+    ShowShortcuts
+    /// Takes away what lies over the viewer.
+    Close
+    /// A moment passed while a loader was working.
+    Poll
+    StopScan
+    /// Scrolls the history panel, in 64ths of a point.
+    Roll(i64)
+}
+
+pub struct App {
+    pub screen: Screen = .List
+    pub over: Over = .Nothing
+    pub collections: Vec<glimpse.collections.Collection> = []
+    /// Index of the collection picked in the list.
+    pub selected: Option<u64> = .None
+    pub form: glimpse.form.Form = glimpse.form.Form {}
+    pub setup: glimpse.form.Setup = glimpse.form.Setup {}
+    /// Why the last action on the list, form or settings did not happen.
+    pub problem: str = ""
+    /// Seconds per image the viewing settings start with, zero for no timer.
+    pub interval: u64 = 0
+    pub last_folder: str = ""
+    /// The field to move the keyboard to next.
+    pub focus: Option<Field> = .None
+    /// Name of the open collection or folder.
+    pub title: str = ""
+    pub session: glimpse.session.Session
+    pub rng: std.rand.Rng
+    pub countdown: glimpse.countdown.Countdown = glimpse.countdown.Countdown {}
+    pub viewport: glimpse.viewport.Viewport = glimpse.viewport.Viewport {}
+    pub window: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 1000, h: 700 }
+    /// Screen pixels per point.
+    pub scale: f32 = 1.0
+    pub icons: glimpse.icons.Icons = glimpse.icons.Icons {}
+    /// Size of the image on screen, zero when there is none.
+    pub extent: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 0, h: 0 }
+    pub texture: ui.ImageId = ui.ImageId.none()
+    pub background: Background = .Black
+    /// The adaptive background for the image, and for its gray version.
+    pub adaptive: glimpse.pixels.Rgb = glimpse.pixels.Rgb { r: 40, g: 40, b: 40 }
+    pub adaptive_gray: glimpse.pixels.Rgb = glimpse.pixels.Rgb { r: 40, g: 40, b: 40 }
+    /// Path of the image on screen, or of the one the notice is about. It stays behind the session
+    /// for a moment while the next image is read.
+    pub picture: str = ""
+    /// Polls since the session moved on from `picture`.
+    pub waiting: u64 = 0
+    pub scan: Option<Scan> = .None
+    /// Images the scan has found so far.
+    pub found: u64 = 0
+    /// Polls since the scan began.
+    pub waited: u64 = 0
+    /// Tickets given to scans so far.
+    pub scans: u64 = 0
+    /// Whether a loader is working, so that the window looks for answers.
+    pub busy: bool = false
+    pub flipped_across: bool = false
+    pub flipped_down: bool = false
+    pub gray: bool = false
+    pub history: bool = false
+    pub strip: glimpse.strip.Strip = glimpse.strip.Strip.new()
+    pub thumbs: glimpse.thumbs.Thumbs = glimpse.thumbs.Thumbs.new()
+    /// Where the pointer was at the last drag step, while the button is down.
+    pub grab: Option<(i64, i64)> = .None
+    /// Seconds since the pointer moved.
+    pub idle: u64 = 0
+    /// Shown in place of an image.
+    pub notice: str = ""
+    pub job: Job = .Nothing
+}
+
+pub fn App.new(seed: u64) -> App {
+    App { session: glimpse.session.Session.new([], true), rng: std.rand.seeded(seed) }
+}
+
+/// Starts a session over `images` and asks for its first image.
+pub fn App.begin(mut a: App, title: str, move images: Vec<str>, shuffled: bool) {
+    a.title = title.clone()
+    a.session = glimpse.session.Session.new(move images, shuffled)
+    a.viewport.reset()
+    a.flipped_across = false
+    a.flipped_down = false
+    a.screen = .Viewer
+    a.over = .Nothing
+    a.problem = ""
+    a.idle = 0
+    a.notice = ""
+    a.waiting = 0
+    a.strip = glimpse.strip.Strip.new()
+    a.clear_stage()
+    if !a.session.forward(mut a.rng) {
+        a.notice = "No images found in $title."
+    }
+}
+
+/// Looks for images under `roots`.
+pub fn App.look_in(mut a: App, move roots: Vec<str>, order: glimpse.library.Order) {
+    a.scans += 1
+    a.scan = .Some(Scan { ticket: a.scans, roots: move roots, order })
+    a.found = 0
+    a.waited = 0
+}
+
+/// Whether the scan has taken long enough to show.
+pub fn App.scan_shown(a: App) -> bool { a.scan.is_some() && a.waited >= PATIENCE }
+
+/// Counts a moment of waiting. After a while the old image makes room for a notice.
+priv fn App.wait(mut a: App) {
+    if a.scan.is_some() { a.waited += 1 }
+    let current = if a.session.current() is .Some(p) { p.to_owned() } else { return }
+    if a.picture == current { return }
+    a.waiting += 1
+    if a.waiting < PATIENCE { return }
+    a.clear_stage()
+    a.notice = "Loading ${glimpse.library.base_name(current)}"
+}
+
+priv fn App.clear_stage(mut a: App) {
+    a.extent = glimpse.viewport.Extent { w: 0, h: 0 }
+    a.picture = ""
+}
+
+/// Seconds per image for the session that just began, zero for no timer.
+pub fn App.pace(mut a: App, seconds: u64) {
+    a.countdown.stop()
+    let resting = if a.interval == 0 { glimpse.countdown.DEFAULT_SECONDS } else { a.interval }
+    a.countdown.set_interval(if seconds == 0 { resting } else { seconds })
+    if seconds > 0 && a.session.len() > 0 { a.countdown.start() }
+}
+
+pub fn App.apply(mut a: App, s: glimpse.settings.Settings) {
+    a.background = .Black
+    for b in [Background.Gray, Background.Adaptive] { if b.label() == s.bg_mode { a.background = b } }
+    a.gray = s.grayscale_enabled
+    a.history = s.show_history_panel
+    let sane = s.timer_interval >= glimpse.form.MIN_SECONDS && s.timer_interval <= glimpse.form.MAX_SECONDS
+    a.interval = if sane { s.timer_interval } else { 0 }
+    a.last_folder = s.last_folder.clone()
+}
+
+pub fn App.settings(a: App) -> glimpse.settings.Settings {
+    glimpse.settings.Settings {
+        bg_mode: a.background.label()
+        grayscale_enabled: a.gray
+        show_history_panel: a.history
+        timer_interval: a.interval
+        last_folder: a.last_folder.clone()
+    }
+}
+
+/// Shows `collections` in the list and selects the one called `name`, if any.
+pub fn App.refresh(mut a: App, move collections: Vec<glimpse.collections.Collection>, name: str) {
+    a.collections = move collections
+    a.selected = .None
+    for i in 0..a.collections.len() { if a.collections[i].name == name { a.selected = .Some(i) } }
+}
+
+/// The part of the window the image can use.
+pub fn App.stage(a: App) -> glimpse.viewport.Extent {
+    let side = if a.history { HISTORY_WIDTH } else { 0 }
+    glimpse.viewport.Extent {
+        w: std.num.max(a.window.w, side + 2 * MARGIN + 1) - side - 2 * MARGIN
+        h: std.num.max(a.window.h, 2 * MARGIN + 1) - 2 * MARGIN
+    }
+}
+
+priv fn App.space(a: App) -> glimpse.strip.Space {
+    glimpse.strip.Space { rows: a.session.trail().len(), height: std.num.max(a.window.h, 2 * MARGIN) - 2 * MARGIN }
+}
+
+/// The rows of the history panel to draw.
+pub fn App.rows(a: App) -> ui.ListAt { a.strip.shown(a.space()) }
+
+/// The images in those rows.
+pub fn App.seen(a: App) -> [str] {
+    let rows = a.rows()
+    a.session.trail()[rows.first..rows.end]
+}
+
+/// `points` rounded to whole pixels of the screen. What starts between two pixels looks blurred.
+pub fn App.whole(a: App, points: f32) -> f32 { (points * a.scale).round() / a.scale }
+
+/// Side of a button's icon. Leaves the same whole number of pixels on all sides.
+pub fn App.icon_side(a: App) -> f32 { a.whole(BUTTON) - 2.0 * a.whole(ICON_INSET) }
+
+pub fn App.controls_shown(a: App) -> bool { a.screen == .Viewer && a.idle < IDLE_LIMIT }
+
+pub fn App.backdrop(a: App) -> glimpse.pixels.Rgb {
+    match a.background {
+        .Black => glimpse.pixels.Rgb { r: 0, g: 0, b: 0 }
+        .Gray => glimpse.pixels.Rgb { r: 68, g: 68, b: 68 }
+        .Adaptive => if a.gray { a.adaptive_gray } else { a.adaptive }
+    }
+}
+
+/// Prepares the viewing settings for collection `i`, or for a folder.
+pub fn App.prepare(mut a: App, collection: Option<u64>) {
+    a.setup = glimpse.form.Setup { collection, folder: a.last_folder.clone() }
+    a.setup.choose(a.interval)
+    if collection is .Some(i) { a.setup.order = a.collections[i].order() }
+}
+
+priv fn App.sort_by(mut a: App, sort: glimpse.library.Sort) {
+    if a.screen == .Form { a.form.order.by(sort) } else { a.setup.order.by(sort) }
+}
+
+priv fn App.show(mut a: App, screen: Screen, focus: Option<Field>) {
+    a.screen = screen
+    a.focus = focus
+    a.problem = ""
+}
+
+/// Shows the image as it is in its file, whole and centered.
+priv fn App.undo_changes(mut a: App) {
+    a.viewport.reset()
+    a.flipped_across = false
+    a.flipped_down = false
+    a.gray = false
+}
+
+/// Changes the seconds per image, now and for the next session.
+priv fn App.every(mut a: App, seconds: u64) {
+    a.interval = seconds
+    a.countdown.set_interval(seconds)
+}
+
+pub fn App.update(mut a: App, move msg: Msg) {
+    if a.scan.is_some() {
+        // What the scan is for must not change under it.
+        if msg == .StopScan || msg == .Cancel || msg == .Switch {
+            a.scan = .None
+            // The dialog had the keyboard.
+            a.focus = if a.screen == .Form { .Some(.Name) } else if a.screen == .Setup && a.setup.collection.is_none() { .Some(.Folder) } else { .None }
+        }
+        if msg == .Poll { a.wait() }
+        return
+    }
+    // Whatever is picked in the menu also closes it. Time passing and the pointer moving do not.
+    let passive = msg == .Second || msg == .Poll || msg == .Stir || msg == .Drop
+    if a.over is .Menu(_) && !passive { a.over = .Nothing }
+    let place = (a.session.position(), a.session.trail().len(), a.history)
+    match move msg {
+        .Switch => if a.screen == .List {
+            if a.session.current().is_some() { a.show(.Viewer, .None) }
+        } else {
+            // `problem` stays: opening the session may have left one to read here.
+            a.screen = .List
+            if a.countdown.state == .Running { a.countdown.toggle() }
+        }
+        .Cancel => a.show(.List, .None)
+        .Select(i) => if i < a.collections.len() { a.selected = .Some(i); a.problem = "" }
+        .NewCollection => {
+            a.form = glimpse.form.Form.blank(a.collections)
+            a.show(.Form, .Some(.Name))
+        }
+        .EditCollection => if a.selected is .Some(i) {
+            a.form = glimpse.form.Form.edit(a.collections[i])
+            a.show(.Form, .Some(.Name))
+        }
+        .AskDelete => if a.selected.is_some() { a.show(.Delete, .None) }
+        .Delete => { a.show(.List, .None); a.job = .Delete }
+        .Name(text) => { a.form.name = move text; a.problem = "" }
+        .Entry(text) => { a.form.entry = move text; a.problem = "" }
+        .AddFolder => { a.focus = .Some(.Entry); a.job = .AddFolder }
+        .DropFolder(i) => if i < a.form.folders.len() { a.form.drop(i); a.problem = "" }
+        .SortBy(sort) => a.sort_by(sort)
+        .Descending(on) => if a.screen == .Form { a.form.order.descending = on } else { a.setup.order.descending = on }
+        .Save => a.job = .Save
+        .OpenCollection => if a.selected is .Some(i) { a.prepare(.Some(i)); a.show(.Setup, .None) }
+        .OpenFolder => { a.prepare(.None); a.show(.Setup, .Some(.Folder)) }
+        .Folder(text) => { a.setup.folder = move text; a.problem = "" }
+        .Timer(timer) => {
+            a.setup.timer = timer
+            a.focus = if timer == .Custom { .Some(.Seconds) } else { .None }
+            a.problem = ""
+        }
+        .Seconds(text) => { a.setup.seconds = move text; a.problem = "" }
+        .Start => {
+            if a.setup.interval() is .Some(seconds) { a.interval = seconds }
+            a.job = .Start
+        }
+        .Previous => if a.session.back() { a.countdown.restart() }
+        .Next => if a.session.forward(mut a.rng) { a.countdown.restart() }
+        .Jump(i) => if a.session.jump(i) { a.countdown.restart() }
+        .TogglePause => a.countdown.toggle()
+        .StopTimer => a.countdown.stop()
+        .Second => {
+            a.idle += 1
+            if a.countdown.tick() && a.session.forward(mut a.rng) { a.undo_changes() }
+        }
+        .ZoomIn => a.viewport.zoom_in()
+        .ZoomOut => a.viewport.zoom_out()
+        .ResetZoom => a.viewport.reset()
+        .Grab { x, y } => { a.grab = .Some((x, y)); a.idle = 0 }
+        .Drag { x, y } => {
+            if a.grab is .Some(from) {
+                let stage = a.stage()
+                a.viewport.pan(x - from.0, y - from.1, a.extent, stage)
+                a.grab = .Some((x, y))
+            }
+            a.idle = 0
+        }
+        .Drop => a.grab = .None
+        .Stir => a.idle = 0
+        .FlipAcross => a.flipped_across = !a.flipped_across
+        .FlipDown => a.flipped_down = !a.flipped_down
+        .ToggleGray => a.gray = !a.gray
+        .CycleBackground => a.background = match a.background {
+            .Black => .Gray
+            .Gray => .Adaptive
+            .Adaptive => .Black
+        }
+        .ToggleHistory => a.history = !a.history
+        .Random => if a.session.draw(mut a.rng) {
+            a.undo_changes()
+            a.countdown.restart()
+        }
+        .ResetPan => { a.viewport.pan_x = 0; a.viewport.pan_y = 0 }
+        .SetBackground(b) => a.background = b
+        .SetInterval(seconds) => a.every(seconds)
+        .AskInterval => {
+            a.setup.seconds = "${a.countdown.interval}"
+            a.problem = ""
+            a.over = .Interval
+            a.focus = .Some(.Interval)
+        }
+        .TakeInterval => if glimpse.form.parse_seconds(a.setup.seconds) is .Some(seconds) {
+            a.every(seconds)
+            a.over = .Nothing
+        } else { a.problem = glimpse.form.range() }
+        .Reveal => if a.session.current().is_some() { a.job = .Reveal }
+        .OpenMenu(menu) => { a.grab = .None; a.over = .Menu(menu) }
+        .ShowShortcuts => a.over = .Shortcuts
+        .Close => { a.over = .Nothing; a.problem = "" }
+        .Poll => a.wait()
+        .StopScan => {}
+        .Roll(by) => a.strip.scroll(by, a.space())
+    }
+    // The panel follows the session, but stays where the user scrolled it otherwise.
+    if place != (a.session.position(), a.session.trail().len(), a.history) {
+        a.strip.follow(a.session.position(), a.space())
+    }
+}

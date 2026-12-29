@@ -1,0 +1,51 @@
+namespace glimpse.pixels
+
+/// Two rows of three pixels: red, green, blue over white, black, mid gray.
+priv fn sample() -> image.Image {
+    image.Image { w: 3, h: 2, pixels: [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+        255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 255,
+    ] }
+}
+
+priv fn reds(img: image.Image) -> Vec<u8> { [img.pixels[i * 4] for i in 0..img.pixels.len() / 4] }
+
+test "grayscale weighs channels as Qt does and keeps alpha" {
+    let img = sample()
+    img.pixels[3] = 9
+    grayscale(mut img)
+    assert reds(img) == [87, 127, 39, 255, 0, 128]
+    assert img.pixels[3] == 9
+}
+
+test "flips move whole pixels and undo themselves" {
+    let img = sample()
+    flip_across(mut img)
+    assert reds(img) == [0, 0, 255, 128, 0, 255]
+    flip_across(mut img)
+    flip_down(mut img)
+    assert reds(img) == [255, 0, 128, 255, 0, 0]
+    flip_down(mut img)
+    assert img.pixels == sample().pixels
+}
+
+test "halving averages blocks and drops an odd edge" {
+    let half = halve(sample())
+    assert half.w == 1 && half.h == 1
+    assert half.pixels == [128, 128, 64, 255]
+}
+
+test "the backdrop is a darkened common color, never a bright one" {
+    let blue: Vec<u8> = []
+    for _i in 0..100 { blue.push_bytes([20, 40, 100, 255]) }
+    assert backdrop(image.Image { w: 10, h: 10, pixels: move blue }, false) == Rgb { r: 14, g: 28, b: 70 }
+    let white: Vec<u8> = Vec.filled(400, 255)
+    assert backdrop(image.Image { w: 10, h: 10, pixels: move white }, false) == Rgb { r: 102, g: 102, b: 102 }
+}
+
+test "the gray backdrop matches the one of the gray image" {
+    let img = sample()
+    let gray = backdrop(img, true)
+    grayscale(mut img)
+    assert gray == backdrop(img, false) && gray.r == gray.g && gray.g == gray.b
+}

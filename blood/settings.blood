@@ -1,0 +1,42 @@
+/// The choices that last from one run to the next, in a JSON file of the port's own. The keys and
+/// values are the ones the Python app uses in its settings.
+namespace glimpse.settings
+
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    pub bg_mode: str = "Black"
+    pub grayscale_enabled: bool = false
+    pub show_history_panel: bool = false
+    /// Seconds per image that the viewing settings start with. Zero is no timer.
+    pub timer_interval: u64 = 0
+    pub last_folder: str = ""
+}
+
+/// `~/.config/glimpse/blood.json` on Linux, or an empty path when there is no such folder.
+pub fn default_path() -> str needs { std.sys.Env } {
+    let .Some(dir) = std.sys.config_dir() else { return "" }
+    std.path.join(dir, "glimpse/blood.json")
+}
+
+/// The settings in `path`, or the defaults when it is missing or damaged.
+pub fn read(path: str) -> Settings needs { std.sys.Fs } {
+    try {
+        std.json.decode<Settings>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => Settings {}
+        std.Malformed { .. } => Settings {}
+        std.json.Bad { .. } => Settings {}
+    }
+}
+
+/// Writes `now` when it differs from `saved`, and remembers it either way, so that a disk that
+/// refuses is asked once per change. Returns whether it wrote.
+pub fn keep(mut saved: Settings, now: Settings, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if saved == now || path.is_empty() { return false }
+    saved = now.clone()
+    let text = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(now, std.json.PrettyOptions {}, mut text)
+    if (try std.path.parent(path)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move text))?
+    true
+}

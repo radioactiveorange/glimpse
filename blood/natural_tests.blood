@@ -1,0 +1,19 @@
+namespace glimpse.natural
+
+test "digit runs compare as numbers" {
+    assert compare("image2.jpg", "image10.jpg") is .Less
+    assert compare("image10.jpg", "image2.jpg") is .Greater
+    assert compare("img007.png", "img7.png") is .Equal
+}
+
+test "text runs compare as text" {
+    assert compare("a1", "b1") is .Less
+    assert compare("a", "a1") is .Less
+    assert compare("a1", "a1b") is .Less
+    assert compare("", "") is .Equal
+    assert compare("1", "a") is .Less
+}
+
+test "a digit run longer than u64 does not overflow" {
+    assert compare("99999999999999999999999998", "99999999999999999999999999") is .Less
+}

@@ -1,0 +1,158 @@
+/// Drives the screens before a session through a window with no screen.
+namespace glimpse.start
+
+priv fn step(mut a: glimpse.app.App, move msg: glimpse.app.Msg, move cmds: ui.Cmds<glimpse.app.Msg>) -> ui.Cmds<glimpse.app.Msg> {
+    glimpse.view.on(mut a, move msg, mut cmds)
+    move cmds
+}
+
+priv fn paint_app(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) { glimpse.view.draw(ui.app.MAIN, a, mut v) }
+
+priv fn frame(mut w: ui.Scene<glimpse.app.Msg>, a: glimpse.app.App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+}
+
+priv fn give(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, input: ui.Input) {
+    w.input_with(mut a, input, paint_app, step)
+    frame(mut w, a)
+}
+
+priv fn press(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, key: ui.KeyIn) { give(mut w, mut a, .Key { key, mods: ui.Mods {} }) }
+
+priv fn click(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, id: ui.Id) { give(mut w, mut a, .Activate { id }) }
+
+/// Presses and releases the left button in the middle of `id`.
+priv fn tap(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, id: ui.Id) {
+    let r = w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    give(mut w, mut a, .Down { x, y })
+    give(mut w, mut a, .Up { x, y })
+}
+
+priv fn collection(name: str) -> glimpse.collections.Collection {
+    glimpse.collections.Collection {
+        name: name.clone(), paths: ["/photos"], created_date: .Some("2026-01-02T03:04:05.678"), last_used: .None
+    }
+}
+
+priv fn open(h: f32) -> (glimpse.app.App, ui.Scene<glimpse.app.Msg>) {
+    let a = glimpse.app.App.new(1)
+    a.refresh([collection("Trip"), collection("Tour")], "")
+    let w = ui.Scene.open<glimpse.app.Msg>(256, 1000.0, h)
+    frame(mut w, a)
+    (move a, move w)
+}
+
+priv fn button(name: str) -> ui.Id { ui.key("start").child("page").child("actions").child(name) }
+
+test "a click selects a collection and a double click opens its settings" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("open"))
+    assert a.screen == .List
+    let row = ui.key("start").child("page").child("body").child("collections").index(1)
+    tap(mut w, mut a, row)
+    assert a.selected == .Some(1) && a.screen == .List
+    tap(mut w, mut a, row)
+    assert a.screen == .Setup && a.setup.collection == .Some(1)
+}
+
+test "typing goes to the form, and shortcuts do not fire" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("new"))
+    assert a.screen == .Form && w.focused() == field_id(.Name)
+    give(mut w, mut a, .Commit { text: "bgh", composed: false })
+    assert a.form.name.contains("bgh") && a.background == .Black
+    press(mut w, mut a, .Tab)
+    assert w.focused() == field_id(.Entry)
+    give(mut w, mut a, .Commit { text: "/photos", composed: false })
+    press(mut w, mut a, .Enter)
+    assert a.form.entry == "/photos" && a.job == .AddFolder
+}
+
+test "an added folder leaves the field empty and ready for the next one" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("new"))
+    press(mut w, mut a, .Tab)
+    give(mut w, mut a, .Commit { text: "/one", composed: false })
+    press(mut w, mut a, .Enter)
+    a.job = .Nothing
+    assert a.form.add("/one")
+    w.invalidate()
+    frame(mut w, a)
+    give(mut w, mut a, .Commit { text: "/two", composed: false })
+    assert a.form.entry == "/two" && a.form.folders == ["/one"]
+}
+
+test "Escape leaves a form or a question, but not the list" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("new"))
+    press(mut w, mut a, .Escape)
+    assert a.screen == .List
+    a.selected = .Some(0)
+    w.invalidate()
+    frame(mut w, a)
+    click(mut w, mut a, button("delete"))
+    assert a.screen == .Delete
+    press(mut w, mut a, .Escape)
+    assert a.screen == .List && a.job == .Nothing
+    press(mut w, mut a, .Escape)
+    assert a.screen == .List
+}
+
+test "a random order has no direction" {
+    let (a, w) = open(700.0)
+    a.selected = .Some(0)
+    w.invalidate()
+    frame(mut w, a)
+    click(mut w, mut a, button("open"))
+    let order = ui.key("start").child("setup").child("body").child("order")
+    click(mut w, mut a, order.child("sorts").child("size").child("action"))
+    click(mut w, mut a, order.child("directions").child("descending").child("action"))
+    assert a.setup.order == glimpse.library.Order { sort: .Size, descending: true }
+    click(mut w, mut a, order.child("sorts").child("random").child("action"))
+    assert a.setup.order == glimpse.library.Order {}
+}
+
+test "the custom interval appears when it is chosen, with the keyboard in it" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("folder"))
+    assert w.focused() == field_id(.Folder)
+    click(mut w, mut a, ui.key("start").child("setup").child("body").child("timer").child("choices").child("custom").child("action"))
+    assert a.setup.timer == .Custom && w.focused() == field_id(.Seconds)
+    press(mut w, mut a, .Enter)
+    assert a.job == .Start
+}
+
+test "the buttons stay in a small window" {
+    let (a, w) = open(320.0)
+    click(mut w, mut a, button("new"))
+    let r = w.rect_of(ui.key("start").child("form").child("answers").child("done")) ?? ui.Rect { x: 0.0, y: 900.0, w: 0.0, h: 0.0 }
+    assert r.y + r.h <= 320.0
+}
+
+test "dates are cut to the minute" {
+    assert when(.Some("2026-12-29T13:09:00.123456")) == "2026-12-29 13:09"
+    assert when(.None) == "never"
+    assert when(.Some("soon")) == "soon"
+}
+
+test "a scan shows after a moment, with a way to stop it" {
+    let (a, w) = open(700.0)
+    click(mut w, mut a, button("folder"))
+    a.look_in(["/photos"], glimpse.library.Order {})
+    let stop = ui.key("start").child("search").child("center").child("middle").child("panel").child("answers").child("stop")
+    for _i in 1..glimpse.app.PATIENCE { a.update(.Poll) }
+    w.invalidate()
+    frame(mut w, a)
+    assert w.rect_of(stop).is_none()
+    a.update(.Poll)
+    w.invalidate()
+    frame(mut w, a)
+    assert w.rect_of(stop).is_some()
+    click(mut w, mut a, stop)
+    assert a.scan.is_none() && a.screen == .Setup
+    a.look_in(["/photos"], glimpse.library.Order {})
+    press(mut w, mut a, .Escape)
+    assert a.scan.is_none() && a.screen == .Setup
+}

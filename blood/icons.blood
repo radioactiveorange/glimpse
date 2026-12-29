@@ -1,0 +1,63 @@
+/// The pictures on the viewer's buttons. The shapes are those of `../icons`, which the Python app
+/// uses too. They are drawn at the size the screen needs, so they stay sharp at any scale.
+namespace glimpse.icons
+
+@derive(Copy, Eq, Show)
+pub enum Icon { Previous, Play, Pause, Stop, Next, ZoomOut, ZoomIn }
+
+pub const ALL: [Icon; 7] = [.Previous, .Play, .Pause, .Stop, .Next, .ZoomOut, .ZoomIn]
+
+/// Height of what is visible in the drawing, and the middle of it from the left. The files differ
+/// in this, and `draw` makes up for it.
+priv fn body(icon: Icon) -> (f64, f64) {
+    match icon {
+        .Previous => (16.0, 11.25)
+        .Next => (16.0, 12.75)
+        .Play | .Pause => (16.0, 12.0)
+        .Stop => (14.0, 12.0)
+        .ZoomOut | .ZoomIn => (20.0, 12.0)
+    }
+}
+
+/// The inside of the drawing, which is centered on 12 from the top.
+priv fn shapes(icon: Icon) -> str {
+    match icon {
+        // skip_previous.svg
+        .Previous => "<rect x='6' y='4' width='2' height='16' rx='1' fill='white'/><path d='M16 19L10 12L16 5V19Z' fill='white' stroke='white' stroke-linejoin='round'/>"
+        // play.svg
+        .Play => "<path d='M8 5V19L19 12L8 5Z' fill='white' stroke='white' stroke-width='2' stroke-linejoin='round'/>"
+        // pause.svg
+        .Pause => "<rect x='6' y='4' width='4' height='16' rx='1' fill='white'/><rect x='14' y='4' width='4' height='16' rx='1' fill='white'/>"
+        // stop.svg
+        .Stop => "<rect x='5' y='5' width='14' height='14' rx='2' fill='white'/>"
+        // skip_next.svg
+        .Next => "<rect x='16' y='4' width='2' height='16' rx='1' fill='white'/><path d='M8 5L14 12L8 19V5Z' fill='white' stroke='white' stroke-linejoin='round'/>"
+        // zoom_out.svg
+        .ZoomOut => "<circle cx='11' cy='11' r='8' stroke='white' stroke-width='2'/><path d='M21 21L16.65 16.65' stroke='white' stroke-width='2' stroke-linecap='round'/><path d='M8 11H14' stroke='white' stroke-width='2' stroke-linecap='round'/>"
+        // zoom_in.svg
+        .ZoomIn => "<circle cx='11' cy='11' r='8' stroke='white' stroke-width='2'/><path d='M21 21L16.65 16.65' stroke='white' stroke-width='2' stroke-linecap='round'/><path d='M11 8V14M8 11H14' stroke='white' stroke-width='2' stroke-linecap='round'/>"
+    }
+}
+
+/// Draws `icon` in white on a transparent square, `side` pixels wide. All icons are equally high:
+/// 14 of 18 pixels, which leaves 2 on either side.
+pub fn draw(icon: Icon, side: u64) -> image.Image fails { svg.Error } {
+    let (tall, middle) = body(icon)
+    let frame = tall * 9.0 / 7.0
+    let doc = "<svg viewBox='${middle - frame / 2.0} ${12.0 - frame / 2.0} $frame $frame' fill='none' xmlns='http://www.w3.org/2000/svg'>${shapes(icon)}</svg>"
+    let out = svg.render(std.bytes.of_str(doc), side, side)?
+    image.Image { w: out.width.to_u32(), h: out.height.to_u32(), pixels: move out.pixels }
+}
+
+/// The icons on the GPU.
+pub struct Icons {
+    /// Width of each in pixels.
+    pub side: u64 = 0
+    /// In the order of `ALL`.
+    pub textures: Vec<ui.ImageId> = []
+}
+
+pub fn Icons.texture(s: Icons, icon: Icon) -> ui.ImageId {
+    for i in 0..s.textures.len() { if ALL[i] == icon { return s.textures[i] } }
+    ui.ImageId.none()
+}

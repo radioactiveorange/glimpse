@@ -1,0 +1,58 @@
+namespace glimpse.icons
+
+/// The rows and columns `img` has something in: left, top, right, bottom.
+priv fn extent(img: image.Image) -> (u64, u64, u64, u64) {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let (left, top, right, bottom) = (w, h, 0u64, 0u64)
+    for y in 0..h {
+        for x in 0..w {
+            if img.pixels[(y * w + x) * 4 + 3] > 40 {
+                left = std.num.min(left, x)
+                top = std.num.min(top, y)
+                right = std.num.max(right, x + 1)
+                bottom = std.num.max(bottom, y + 1)
+            }
+        }
+    }
+    (left, top, right, bottom)
+}
+
+test "all icons are equally high and centered, at every size" {
+    for side in [18u64, 22, 26, 36, 72] {
+        for icon in ALL {
+            let img = draw(icon, side)?
+            assert img.w.to_u64() == side && img.pixels.len() == side * side * 4
+            let (left, top, right, bottom) = extent(img)
+            // Nothing touches the edge, where it would look cut off.
+            assert left > 0 && right < side
+            let space = side * 2 / 18
+            // At other sizes the edge lies inside a pixel, which may be too faint to count.
+            let slack: u64 = if side % 18 == 0 { 0 } else { 1 }
+            assert top >= space && top <= space + slack
+            assert bottom <= side - space && bottom >= side - space - slack
+        }
+    }
+}
+
+test "icons are drawn anew for a size, not stretched" {
+    // Only the round corners have half-covered pixels. A stretched one would have them all around.
+    let img = draw(.Stop, 72)?
+    let partial: u64 = 0
+    let full: u64 = 0
+    for i in 0..img.pixels.len() / 4 {
+        let alpha = img.pixels[i * 4 + 3]
+        if alpha == 255 { full += 1 } else if alpha > 0 { partial += 1 }
+    }
+    assert full > 3000 && partial < 100
+}
+
+test "previous mirrors next" {
+    let (a, b) = (extent(draw(.Previous, 72)?), extent(draw(.Next, 72)?))
+    assert a.0 == 72 - b.2 && a.2 == 72 - b.0 && a.1 == b.1 && a.3 == b.3
+}
+
+test "a missing texture is none" {
+    let s = Icons { side: 18, textures: [ui.ImageId { raw: 5 }] }
+    assert s.texture(.Previous) == ui.ImageId { raw: 5 } && s.texture(.Next).is_none()
+}

@@ -1,0 +1,281 @@
+/// Draws what comes before a session: the collection list, the collection form and the viewing
+/// settings.
+namespace glimpse.start
+
+const LABEL_WIDTH: f32 = 90.0
+const FOLDER_HINT: str = "/home/me/Pictures or ~/Pictures"
+
+@derive(Copy)
+priv struct Looks {
+    title: ui.StyleId
+    heading: ui.StyleId
+    muted: ui.StyleId
+    page: ui.StyleId
+    panel: ui.StyleId
+}
+
+priv fn looks(mut v: ui.View<glimpse.app.Msg>) -> Looks {
+    let t = ui.Theme.dark()
+    Looks {
+        title: v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) })
+        heading: v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+        muted: v.style(ui.Style { color: .Some(t.muted) })
+        page: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(28.0) })
+        panel: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0), radius: 8.0 })
+    }
+}
+
+/// Where a field sits, for moving the keyboard to it.
+pub fn field_id(f: glimpse.app.Field) -> ui.Id {
+    match f {
+        .Name => ui.key("start").child("form").child("body").child("name").child("input")
+        .Entry => ui.key("start").child("form").child("body").child("entry").child("input")
+        .Folder => ui.key("start").child("setup").child("body").child("folder").child("input")
+        .Seconds => ui.key("start").child("setup").child("body").child("seconds").child("input")
+        .Interval => ui.key("viewer").child("interval").child("center").child("middle").child("panel").child("seconds").child("input")
+    }
+}
+
+priv fn action(mut v: ui.View<glimpse.app.Msg>, key: str, label: str, kind: ui.kit.ButtonKind, on: bool, move msg: glimpse.app.Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, disabled: !on }, .Dark, move msg)
+}
+
+priv fn problem(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    if !a.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "", a.problem, .Dark) }
+}
+
+/// The name of a row, level with the first line of what follows it.
+priv fn label(mut v: ui.View<glimpse.app.Msg>, text: str) {
+    let look = v.style(ui.Style { pad: ui.Insets.xy(0.0, 5.0) })
+    v.text_box("label", text, .Fixed { pt: LABEL_WIDTH }, .Hug, look)
+}
+
+/// A labelled text field.
+priv struct Line {
+    key: str
+    label: str
+    /// Shown while the field is empty.
+    hint: str
+    value: str
+    /// Label of a button that does what Enter does, or empty for none.
+    button: str = ""
+}
+
+/// Draws `line`. Enter sends `enter`.
+priv fn input(mut v: ui.View<glimpse.app.Msg>, line: Line, move enter: glimpse.app.Msg, send: |move str| -> glimpse.app.Msg) {
+    let t = ui.Theme.dark()
+    v.row(line.key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        label(mut v, line.label)
+        let look = v.style(ui.Style {
+            bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border)
+            radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), focus_for: v.scope_id().child("input")
+        })
+        v.field("input", line.hint, line.value, ui.FieldSpec { style: look }, send)
+        v.on_key(.Enter, ui.Mods {}, enter.clone())
+        if !line.button.is_empty() { action(mut v, "button", line.button, .Secondary, true, move enter) }
+    }
+}
+
+pub fn draw(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    v.stack("start", ui.Box.fill()) { mut v =>
+        match a.screen {
+            .Form => form(a, mut v)
+            .Setup => setup(a, mut v)
+            .List | .Delete | .Viewer => list(a, mut v)
+        }
+        if a.screen == .Delete { question(a, mut v) }
+        if a.scan_shown() { search(a, mut v) }
+    }
+    v.key(.Escape, ui.Mods {}, if a.screen == .List { .Switch } else { .Cancel })
+}
+
+/// Shows how far a scan is, and lets the user stop it.
+priv fn search(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    ui.kit.dialog(mut v, "search", true, "Looking for images", .Dark, .StopScan) { mut v =>
+        v.text("found", "${images(a.found)} so far", ui.StyleId.none())
+        v.row("answers", ui.Box {}) { mut v =>
+            v.space()
+            action(mut v, "stop", "Cancel", .Secondary, true, .StopScan)
+        }
+    }
+}
+
+priv fn list(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let look = looks(mut v)
+    let picked = a.selected.is_some()
+    v.col("page", ui.Box { h: .Fill, gap: 16.0, style: look.page }) { mut v =>
+        v.text("title", "Glimpse", look.title)
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            action(mut v, "folder", "Open folder", .Secondary, true, .OpenFolder)
+            action(mut v, "new", "New collection", .Secondary, true, .NewCollection)
+            v.space()
+            action(mut v, "open", "Open", .Primary, picked, .OpenCollection)
+            action(mut v, "edit", "Edit", .Secondary, picked, .EditCollection)
+            action(mut v, "delete", "Delete", .Danger, picked, .AskDelete)
+        }
+        problem(a, mut v)
+        v.row("body", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+            v.scroll("collections", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                if a.collections.is_empty() { v.text("empty", "No collections yet.", look.muted) }
+                for i in 0..a.collections.len() { entry(a, i, mut v) }
+            }
+            v.scroll("details", ui.Box { h: .Fill, gap: 6.0, style: look.panel }) { mut v =>
+                if a.selected is .Some(i) { details(a.collections[i], look, mut v) } else {
+                    v.text("hint", "Choose a collection, or open a folder.", look.muted)
+                }
+            }
+        }
+    }
+}
+
+/// A collection in the list. A click selects it and a double click opens it.
+priv fn entry(a: glimpse.app.App, i: u64, mut v: ui.View<glimpse.app.Msg>) {
+    let t = ui.Theme.dark()
+    let on = a.selected == .Some(i)
+    let look = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 10.0), radius: 8.0
+        bg: .Some(if on { ui.Color.over_srgb(t.surface, t.accent, 0.35) } else { t.surface })
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, if on { t.accent } else { t.text }, if on { 0.45 } else { 0.08 }))
+    })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.row_ix(i, ui.Box { style: look, align: .Center, gap: 10.0 }) { mut v =>
+        v.on_click(.Select(i))
+        v.label(a.collections[i].name)
+        v.space()
+        v.text("count", images(a.collections[i].image_count), muted)
+    }
+    v.on_input { move e =>
+        if e.kind is .Down { button, clicks } && button == .Left && clicks == 2 { .Send(.OpenCollection) } else { .Pass }
+    }
+}
+
+priv fn images(n: u64) -> str { if n == 1 { "1 image" } else { "$n images" } }
+
+priv fn details(c: glimpse.collections.Collection, look: Looks, mut v: ui.View<glimpse.app.Msg>) {
+    v.text("name", c.name, look.heading)
+    v.text("count", images(c.image_count), ui.StyleId.none())
+    v.text("sort", "Sorted by: ${describe(c)}", ui.StyleId.none())
+    v.text("used", "Last used: ${when(c.last_used)}", ui.StyleId.none())
+    v.text("created", "Created: ${when(c.created_date)}", ui.StyleId.none())
+    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+    v.text("folders", if c.paths.len() == 1 { "1 folder" } else { "${c.paths.len()} folders" }, look.heading)
+    v.col("paths", ui.Box { gap: 4.0 }) { mut v =>
+        for i in 0..c.paths.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("path", c.paths[i], look.muted) } }
+    }
+}
+
+/// The sort in words. A sort this version does not know keeps its own name.
+priv fn describe(c: glimpse.collections.Collection) -> str {
+    let .Some(sort) = glimpse.library.Sort.parse(c.sort_method) else { return c.sort_method.clone() }
+    if sort != .Random && c.sort_descending { "${sort.label()}, descending" } else { sort.label() }
+}
+
+/// `2026-12-29T13:09:00.123456` as `2026-12-29 13:09`.
+pub fn when(date: Option<str>) -> str {
+    let .Some(text) = date else { return "never" }
+    let whole = text.is_char_boundary(10) && text.is_char_boundary(11) && text.is_char_boundary(16)
+    if text.len() < 16 || !whole { return text.clone() }
+    "${text[0..10]} ${text[11..16]}"
+}
+
+priv fn question(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let name = if a.selected is .Some(i) { a.collections[i].name.clone() } else { "" }
+    ui.kit.dialog(mut v, "question", true, "Delete $name?", .Dark, .Cancel) { mut v =>
+        v.text("why", "This removes only the collection. The image files stay where they are.", ui.StyleId.none())
+        v.row("answers", ui.Box { gap: 8.0 }) { mut v =>
+            v.space()
+            action(mut v, "cancel", "Cancel", .Secondary, true, .Cancel)
+            action(mut v, "delete", "Delete", .Danger, true, .Delete)
+        }
+    }
+}
+
+/// A page with a title, a body that scrolls when the window is small, and buttons under it.
+priv fn page(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>, key: str, title: str, done: str, move msg: glimpse.app.Msg, body: |mut ui.View<glimpse.app.Msg>| -> ()) {
+    let look = looks(mut v)
+    v.col(key, ui.Box { h: .Fill, gap: 16.0, style: look.page }) { mut v =>
+        v.text("title", title, look.title)
+        v.scroll("body", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v => body(mut v) }
+        problem(a, mut v)
+        v.row("answers", ui.Box { gap: 8.0 }) { mut v =>
+            v.space()
+            action(mut v, "cancel", "Cancel", .Secondary, true, .Cancel)
+            action(mut v, "done", done, .Primary, true, move msg)
+        }
+    }
+}
+
+priv fn form(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let (title, done) = if a.form.old.is_some() { ("Edit collection", "Save changes") } else { ("New collection", "Create collection") }
+    page(a, mut v, "form", title, done, .Save) { mut v =>
+        let look = looks(mut v)
+        input(mut v, Line { key: "name", label: "Name", hint: "Collection name", value: a.form.name.clone() }, .Save) { move text => .Name(move text) }
+        input(mut v, Line { key: "entry", label: "Add folder", hint: FOLDER_HINT.clone(), value: a.form.entry.clone(), button: "Add" }, .AddFolder) { move text => .Entry(move text) }
+        v.col("folders", ui.Box { gap: 6.0, style: look.panel }) { mut v =>
+            if a.form.folders.is_empty() { v.text("none", "No folders yet. Type or paste one above and press Enter.", look.muted) }
+            for i in 0..a.form.folders.len() {
+                v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.text_box("path", a.form.folders[i], .Fill, .Hug, ui.StyleId.none())
+                    ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .DropFolder(i))
+                }
+            }
+        }
+        ordering(mut v, a.form.order)
+    }
+}
+
+priv fn ordering(mut v: ui.View<glimpse.app.Msg>, order: glimpse.library.Order) {
+    let sorts: [glimpse.library.Sort; 5] = [.Random, .Name, .Path, .Size, .Date]
+    v.row("order", ui.Box { gap: 10.0 }) { mut v =>
+        label(mut v, "Sort by")
+        v.col("sorts", ui.Box { w: .Fixed { pt: 220.0 }, gap: 2.0 }) { mut v =>
+            for sort in sorts { ui.kit.radio_row(mut v, sort.key(), sort.label(), order.sort == sort, .SortBy(sort), .Dark) }
+        }
+        v.col("directions", ui.Box { w: .Fixed { pt: 220.0 }, gap: 2.0 }) { mut v =>
+            if order.sort == .Random {
+                let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted), pad: ui.Insets.xy(0.0, 6.0) })
+                v.text("unordered", "A random order has no direction.", muted)
+            } else {
+                ui.kit.radio_row(mut v, "ascending", "Ascending", !order.descending, .Descending(false), .Dark)
+                ui.kit.radio_row(mut v, "descending", "Descending", order.descending, .Descending(true), .Dark)
+            }
+        }
+    }
+}
+
+priv fn setup(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let title = if a.setup.collection is .Some(i) { "View ${a.collections[i].name}" } else { "Open folder" }
+    page(a, mut v, "setup", title, "Start viewing", .Start) { mut v =>
+        let look = looks(mut v)
+        if a.setup.collection.is_none() {
+            input(mut v, Line { key: "folder", label: "Folder", hint: FOLDER_HINT.clone(), value: a.setup.folder.clone() }, .Start) { move text => .Folder(move text) }
+        }
+        v.row("timer", ui.Box { gap: 10.0 }) { mut v =>
+            label(mut v, "Timer")
+            v.col("choices", ui.Box { gap: 2.0 }) { mut v =>
+                ui.kit.radio_row(mut v, "off", "No timer", a.setup.timer == .Off, .Timer(.Off), .Dark)
+                for n in glimpse.form.PRESETS {
+                    ui.kit.radio_row(mut v, "every $n", interval(n), a.setup.timer == .Every(n), .Timer(.Every(n)), .Dark)
+                }
+                ui.kit.radio_row(mut v, "custom", "Custom", a.setup.timer == .Custom, .Timer(.Custom), .Dark)
+            }
+        }
+        if a.setup.timer == .Custom {
+            seconds(a, mut v, .Start)
+        }
+        if a.setup.collection.is_some() {
+            ordering(mut v, a.setup.order)
+            v.text("scope", "The order here is for this session only. The collection keeps its own.", look.muted)
+        }
+    }
+}
+
+/// The field for a custom interval. Enter sends `enter`.
+pub fn seconds(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>, move enter: glimpse.app.Msg) {
+    input(mut v, Line { key: "seconds", label: "Seconds", hint: "5 to 3600", value: a.setup.seconds.clone() }, move enter) { move text => .Seconds(move text) }
+}
+
+/// `seconds` in words, such as `30 seconds` or `2 minutes`.
+pub fn interval(seconds: u64) -> str {
+    if seconds == 60 { "1 minute" } else if seconds % 60 == 0 { "${seconds / 60} minutes" } else { "$seconds seconds" }
+}

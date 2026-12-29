@@ -1,0 +1,105 @@
+/// Times what the user waits for. `../bench/run.py` runs this next to the same steps in the Python
+/// app: `TREE OUT NAME=FOLDER...`, where `TREE` holds many files and each `FOLDER` holds photos.
+/// Prints lines of `name<TAB>value`, times in milliseconds. Unless `OUT` is `-`, it also describes
+/// what it found: the image lists as files in `OUT`, the photos as more lines.
+namespace glimpse.bench
+
+/// Runs of each step that count. One more goes first and does not.
+const SAMPLES: u64 = 5
+
+pub fn main() fails { std.sys.IoError, image.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        open_tree(args[0], args[1])?
+        for i in 2..args.len() {
+            let cut = args[i].find("=") ?? 0
+            show_photos(args[i][0..cut].clone(), args[i][cut + 1..args[i].len()].clone(), args[1] != "-")?
+        }
+    }
+}
+
+priv fn tell(name: str, value: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$name\t$value\n")?
+}
+
+/// Prints the time since `start`, unless this is run 0.
+priv fn tell_time(name: str, run: u64, start: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
+    if run > 0 { tell(name, "$ms")? }
+}
+
+/// Gives one loader `work` and returns its last answer, as the app's window loop would get it.
+priv fn answer(move work: glimpse.loader.Ask) -> Option<glimpse.loader.Answer> needs { std.sys.Fs, std.sys.Clock } {
+    let asks = std.sync.Channel.new<glimpse.loader.Ask>(0)
+    defer std.sync.Channel.release(move asks)
+    let answers = std.sync.Channel.new<glimpse.loader.Answer>(0)
+    defer std.sync.Channel.release(move answers)
+    let _ = asks.send(move work)
+    asks.close()
+    glimpse.loader.serve(asks, answers, std.sync.Atomic.new<u64>(1))
+    let last: Option<glimpse.loader.Answer> = .None
+    while answers.try_recv() is .Ok(next) { last = .Some(move next) }
+    last
+}
+
+/// Finds and orders the images under `tree`, and writes each list to `out` for comparison.
+priv fn open_tree(tree: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    for sort in [glimpse.library.Sort.Random, .Name, .Date] {
+        for run in 0..=SAMPLES {
+            let start = std.perf.now_ns()
+            let got = answer(.Scan { ticket: 1, roots: [tree.clone()], order: glimpse.library.Order { sort } })
+            tell_time("open_${sort.key()}", run, start)?
+            if run == 0 && out != "-" && got is .Some(.Scanned { images: .Some(found), .. }) {
+                std.sys.write_text(std.path.join(out, sort.key()), std.text.join(found, "\n"))?
+            }
+        }
+    }
+}
+
+/// The pixels `upload` in `main.blood` sends to the GPU for `img`, made in the same steps.
+priv fn stage(a: glimpse.app.App, img: image.Image, gray: bool, across: bool) -> image.Image fails { image.Error } {
+    let shown = a.viewport.shown(glimpse.viewport.Extent { w: img.w.to_u64(), h: img.h.to_u64() }, a.stage())
+    let out = glimpse.pixels.scaled(img, image.lod_for(img.w, img.h, shown.w.to_u32(), shown.h.to_u32()))?
+    if gray { glimpse.pixels.grayscale(mut out) }
+    if across { glimpse.pixels.flip_across(mut out) }
+    out
+}
+
+/// Shows the photos in `folder` one after the other, and changes each one once.
+priv fn show_photos(name: str, folder: str, check: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    let a = glimpse.app.App.new(1)
+    let paths = [std.path.join(folder, entry.name) for entry in std.sys.Fs.list(folder)?]
+    paths.sort()
+    for run in 0..paths.len() {
+        let start = std.perf.now_ns()
+        let got = answer(.Decode { path: paths[run].clone() })
+        let .Some(.Decoded { shot: .Ok(shot), .. }) = move got else { continue }
+        let fresh = stage(a, shot.image, false, false)?
+        tell_time("$name/new", run, start)?
+
+        let ready = std.perf.now_ns()
+        let again = stage(a, shot.image, false, false)?
+        tell_time("$name/ready", run, ready)?
+
+        let graying = std.perf.now_ns()
+        let gray = stage(a, shot.image, true, false)?
+        tell_time("$name/gray", run, graying)?
+
+        let flipping = std.perf.now_ns()
+        let flipped = stage(a, shot.image, false, true)?
+        tell_time("$name/flip", run, flipping)?
+
+        let kept = fresh.pixels.len() + again.pixels.len() + gray.pixels.len() + flipped.pixels.len()
+        let _ = kept.black_box()
+        if check { tell("check $name/$run", describe(shot.image))? }
+    }
+}
+
+/// Size and average color, to compare with what the Python app decoded.
+priv fn describe(img: image.Image) -> str {
+    let sums: [u64; 3] = [0, 0, 0]
+    let n = img.pixels.len() / 4
+    for i in 0..n { for c in 0..3u64 { sums[c] += img.pixels[i * 4 + c].to_u64() } }
+    let mean = [sums[c].to_f64() / n.to_f64() for c in 0..3u64]
+    "${img.w} ${img.h} ${mean[0]} ${mean[1]} ${mean[2]}"
+}

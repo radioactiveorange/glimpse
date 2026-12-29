@@ -1,0 +1,62 @@
+/// Where the image goes in the window: fit, zoom and pan.
+namespace glimpse.viewport
+
+const MIN_TENTHS: u64 = 1
+const MAX_TENTHS: u64 = 100
+/// How far past the window edge a zoomed image can be dragged.
+const PAN_SLACK: i64 = 50
+
+@derive(Copy, Eq, Show)
+pub struct Extent { pub w: u64, pub h: u64 }
+
+/// Zoom is kept in tenths so that stepping in and out returns to exactly 1.0.
+@derive(Copy, Eq, Show)
+pub struct Viewport {
+    pub tenths: u64 = 10
+    pub pan_x: i64 = 0
+    pub pan_y: i64 = 0
+}
+
+pub fn Viewport.zoom_in(mut v: Viewport) { v.tenths = std.num.min(v.tenths + 1, MAX_TENTHS) }
+
+pub fn Viewport.zoom_out(mut v: Viewport) { v.tenths = std.num.max(v.tenths - 1, MIN_TENTHS) }
+
+/// Fits the image to the window again, centered.
+pub fn Viewport.reset(mut v: Viewport) { v = Viewport {} }
+
+/// The largest size with the shape of `image` that fits in `window`.
+pub fn fit(image: Extent, window: Extent) -> Extent {
+    if image.w == 0 || image.h == 0 { return Extent { w: 0, h: 0 } }
+    let w = window.h * image.w / image.h
+    if w <= window.w {
+        Extent { w, h: window.h }
+    } else {
+        Extent { w: window.w, h: window.w * image.h / image.w }
+    }
+}
+
+/// The size to draw `image` at. Zoomed, an image smaller than the window scales from its own
+/// size, and a larger one from its fitted size.
+pub fn Viewport.shown(v: Viewport, image: Extent, window: Extent) -> Extent {
+    let fitted = fit(image, window)
+    if v.tenths == 10 { return fitted }
+    let base = if image.w <= window.w && image.h <= window.h { image } else { fitted }
+    Extent { w: (base.w * v.tenths + 5) / 10, h: (base.h * v.tenths + 5) / 10 }
+}
+
+/// Moves the image by a drag, and keeps part of it in the window.
+pub fn Viewport.pan(mut v: Viewport, dx: i64, dy: i64, image: Extent, window: Extent) {
+    let (limit_x, limit_y): (i64, i64) = if v.tenths > 10 {
+        let shown = v.shown(image, window)
+        (overhang(shown.w, window.w), overhang(shown.h, window.h))
+    } else {
+        let limit = (std.num.min(window.w, window.h) / 4).to_i64()
+        (limit, limit)
+    }
+    v.pan_x = std.num.clamp(v.pan_x + dx, -limit_x, limit_x)
+    v.pan_y = std.num.clamp(v.pan_y + dy, -limit_y, limit_y)
+}
+
+priv fn overhang(shown: u64, window: u64) -> i64 {
+    std.num.max(std.i64.div_floor(shown.to_i64() - window.to_i64(), 2) + PAN_SLACK, 0)
+}

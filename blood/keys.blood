@@ -1,0 +1,44 @@
+/// The viewer's keyboard shortcuts. The key bindings and the list in the window both come from
+/// here, so they cannot disagree.
+namespace glimpse.keys
+
+pub struct Shortcut {
+    /// The keys as shown in the window.
+    pub keys: str
+    pub does: str
+    pub on: Vec<(ui.KeyIn, ui.Mods)>
+    pub msg: glimpse.app.Msg
+}
+
+priv fn plain(keys: str, does: str, key: ui.KeyIn, move msg: glimpse.app.Msg) -> Shortcut {
+    Shortcut { keys: keys.clone(), does: does.clone(), on: [(key, ui.Mods {})], msg: move msg }
+}
+
+priv fn letter(c: u32) -> ui.KeyIn { .Char { ch: c } }
+
+pub fn all() -> Vec<Shortcut> {
+    let ctrl = ui.Mods { cmd: true }
+    [
+        plain("Left", "Previous image", .Left, .Previous),
+        plain("Right", "Next image", .Right, .Next),
+        plain("Space", "Start or pause the timer", .Space, .TogglePause),
+        plain("F", "Flip horizontally", letter('f'), .FlipAcross),
+        plain("V", "Flip vertically", letter('v'), .FlipDown),
+        plain("G", "Grayscale", letter('g'), .ToggleGray),
+        plain("B", "Next background", letter('b'), .CycleBackground),
+        plain("H", "History panel", letter('h'), .ToggleHistory),
+        Shortcut {
+            keys: "Ctrl +", does: "Zoom in", msg: .ZoomIn
+            on: [(letter('='), ctrl), (letter('+'), ctrl), (letter('+'), ui.Mods { cmd: true, shift: true })]
+        },
+        Shortcut { keys: "Ctrl -", does: "Zoom out", on: [(letter('-'), ctrl)], msg: .ZoomOut },
+        Shortcut { keys: "Ctrl 0", does: "Reset the zoom", on: [(letter('0'), ctrl)], msg: .ResetZoom },
+        plain("Esc", "Switch collection or folder", .Escape, .Switch),
+    ]
+}
+
+/// The keys for `msg`, or an empty string.
+pub fn hint(msg: glimpse.app.Msg) -> str {
+    for s in all() { if s.msg == msg { return s.keys.clone() } }
+    ""
+}

@@ -1,0 +1,99 @@
+/// One viewing session: which image is on screen, what came before it and what comes next.
+namespace glimpse.session
+
+pub struct Session {
+    priv images: Vec<str>
+    priv trail: Vec<str> = []
+    /// Index into `trail` of the image on screen. Only meaningful when `trail` is not empty.
+    priv at: u64 = 0
+    /// Next image to show in a session that keeps its order.
+    priv next: u64 = 0
+    priv shuffled: bool
+    /// The image the next `draw` shows, once something asked for it.
+    priv ahead: Option<Pick> = .None
+}
+
+/// An image chosen for later. `again` starts the trail over, because every image has been seen.
+@derive(Copy)
+priv struct Pick { index: u64, again: bool = false }
+
+/// `shuffled` draws images at random; otherwise they come in the order given.
+pub fn Session.new(move images: Vec<str>, shuffled: bool) -> Session {
+    Session { images: move images, shuffled }
+}
+
+pub fn Session.len(s: Session) -> u64 { s.images.len() }
+
+pub fn Session.current(s: Session) -> Option<view str> { s.trail.get_view(s.at) }
+
+pub fn Session.trail(s: Session) -> [str] { s.trail.view_of() }
+
+pub fn Session.position(s: Session) -> u64 { s.at }
+
+pub fn Session.has_previous(s: Session) -> bool { s.at > 0 }
+
+pub fn Session.has_next(s: Session) -> bool { s.at + 1 < s.trail.len() }
+
+/// Steps back. Returns false at the start of the trail.
+pub fn Session.back(mut s: Session) -> bool {
+    if s.at == 0 { return false }
+    s.at -= 1
+    true
+}
+
+/// Steps forward along the trail, or draws a new image at its end. Returns false with no images.
+pub fn Session.forward(mut s: Session, mut rng: std.rand.Rng) -> bool {
+    if s.has_next() {
+        s.at += 1
+        return true
+    }
+    s.draw(mut rng)
+}
+
+/// Shows trail entry `i`. Returns false when there is no such entry.
+pub fn Session.jump(mut s: Session, i: u64) -> bool {
+    if i >= s.trail.len() { return false }
+    s.at = i
+    true
+}
+
+/// The image `forward` will show, chosen now if need be. `None` with no images.
+pub fn Session.upcoming(mut s: Session, mut rng: std.rand.Rng) -> Option<str> {
+    if s.trail.get_view(s.at + 1) is .Some(p) { return .Some(p.to_owned()) }
+    if s.ahead.is_none() { s.ahead = s.choose(mut rng) }
+    if s.ahead is .Some(pick) { .Some(s.images[pick.index].clone()) } else { .None }
+}
+
+/// Shows an image that is not on the trail yet, and drops the trail ahead of the current image.
+/// Starts the trail over once every image has been seen.
+pub fn Session.draw(mut s: Session, mut rng: std.rand.Rng) -> bool {
+    let chosen = if s.ahead.is_some() { s.ahead } else { s.choose(mut rng) }
+    s.ahead = .None
+    let .Some(pick) = chosen else { return false }
+    if pick.again {
+        s.trail.clear()
+        s.at = 0
+    }
+    s.next = pick.index + 1
+    let path = s.images[pick.index].clone()
+    s.show(move path)
+    true
+}
+
+priv fn Session.choose(s: Session, mut rng: std.rand.Rng) -> Option<Pick> {
+    if s.images.is_empty() { return .None }
+    if !s.shuffled { return .Some(Pick { index: if s.next < s.images.len() { s.next } else { 0 } }) }
+    let seen: Set<str> = Set.new()
+    for path in s.trail { let _ = seen.insert(path.clone()) }
+    let fresh: Vec<u64> = []
+    for i in 0..s.images.len() { if !seen.contains(s.images[i]) { fresh.push(i) } }
+    if fresh.is_empty() { return .Some(Pick { index: rng.below(s.images.len()), again: true }) }
+    .Some(Pick { index: fresh[rng.below(fresh.len())] })
+}
+
+priv fn Session.show(mut s: Session, move path: str) {
+    if !s.trail.is_empty() { s.trail.truncate(s.at + 1) }
+    let repeat = if s.trail.get_view(s.at) is .Some(last) { last == path } else { false }
+    if !repeat { s.trail.push(move path) }
+    s.at = s.trail.len() - 1
+}

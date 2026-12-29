@@ -1,0 +1,97 @@
+/// Scans folders and decodes images away from the window's thread.
+namespace glimpse.loader
+
+/// Time between two reports of a scan.
+const REPORT_NS: u64 = 50_000_000
+
+/// Work for a loader. A scan goes on only while its `ticket` is the live one.
+pub enum Ask {
+    Scan { ticket: u64, roots: Vec<str>, order: glimpse.library.Order }
+    Decode { path: str }
+    /// Makes only the thumbnail.
+    Sketch { path: str }
+}
+
+/// A decoded image, its thumbnail, and the background that suits it in color and in gray.
+pub struct Shot {
+    pub image: image.Image
+    pub small: image.Image
+    pub plain: glimpse.pixels.Rgb
+    pub gray: glimpse.pixels.Rgb
+}
+
+pub enum Answer {
+    /// How many images a scan has found so far.
+    Found { ticket: u64, count: u64 }
+    /// The images, or `None` when the scan was cancelled.
+    Scanned { ticket: u64, images: Option<Vec<str>> }
+    /// The image, or why it cannot be shown.
+    Decoded { path: str, shot: Result<Shot, str> }
+    /// The thumbnail, or `None` when the file cannot be shown.
+    Sketched { path: str, small: Option<image.Image> }
+}
+
+/// Answers every ask until `asks` is closed.
+pub fn serve(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, live: std.sync.Atomic<u64>) needs { std.sys.Fs, std.sys.Clock } {
+    while (try asks.recv()) is .Ok(ask) {
+        match move ask {
+            .Scan { ticket, roots, order } => {
+                let images = scan(ticket, roots, order, answers, live)
+                let _ = answers.send(.Scanned { ticket, images: move images })
+            }
+            .Decode { path } => {
+                let shot = decode(path)
+                let _ = answers.send(.Decoded { path: move path, shot: move shot })
+            }
+            .Sketch { path } => {
+                let small = sketch(path)
+                let _ = answers.send(.Sketched { path: move path, small: move small })
+            }
+        }
+    }
+}
+
+priv fn scan(ticket: u64, roots: [str], order: glimpse.library.Order, answers: std.sync.Channel<Answer>, live: std.sync.Atomic<u64>) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Clock } {
+    let told = std.sys.Clock.now()
+    let .Some(found) = glimpse.library.scan(roots) { n => go_on(ticket, n, mut told, answers, live) } else { return .None }
+    glimpse.library.arrange(move found, order) { n => go_on(ticket, n, mut told, answers, live) }
+}
+
+/// Reports `count` now and then, and tells whether the scan is still wanted.
+priv fn go_on(ticket: u64, count: u64, mut told: u64, answers: std.sync.Channel<Answer>, live: std.sync.Atomic<u64>) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now - told >= REPORT_NS {
+        told = now
+        let _ = answers.send(.Found { ticket, count })
+    }
+    live.load(.Acquire) == ticket
+}
+
+priv fn decode(path: str) -> Result<Shot, str> needs { std.sys.Fs } {
+    try {
+        let img = read(path)?
+        let small = shrink(img)?
+        let plain = glimpse.pixels.backdrop(img, false)
+        let gray = glimpse.pixels.backdrop(img, true)
+        .Ok(Shot { image: move img, small, plain, gray })
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(kind.message())
+        image.Error.Malformed => .Err("the file is damaged")
+        image.Error.Unsupported => .Err("this kind of image is not supported")
+        image.Error.PixelLimit { w, h } => .Err("$w x $h is too large")
+    }
+}
+
+priv fn sketch(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    try { .Some(shrink(read(path)?)?) } catch {
+        std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
+}
+
+priv fn read(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    image.decode(std.sys.Fs.read(path)?, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+}
+
+priv fn shrink(img: image.Image) -> image.Image fails { image.Error } {
+    glimpse.pixels.scaled(img, if std.num.max(img.w, img.h) > glimpse.thumbs.EDGE { .Edge(glimpse.thumbs.EDGE) } else { .Natural })?
+}

@@ -1,0 +1,37 @@
+/// Human ordering of file names: `image2.jpg` sorts before `image10.jpg`.
+namespace glimpse.natural
+
+/// End of the run that starts at `at`: digits when `digits`, anything else otherwise.
+priv fn run_end(s: str, at: u64, digits: bool) -> u64 {
+    let i = at
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) == digits { i += 1 }
+    i
+}
+
+/// Compares two digit runs by value, at any length. `007` equals `7`.
+priv fn compare_digits(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    while i < a.len() && a.byte(i) == '0' { i += 1 }
+    let j: u64 = 0
+    while j < b.len() && b.byte(j) == '0' { j += 1 }
+    (a.len() - i).cmp(b.len() - j).then(std.text.cmp(a[i..a.len()], b[j..b.len()]))
+}
+
+/// Compares text runs as text and digit runs as numbers. Lowercase both sides first to ignore case.
+pub fn compare(a: str, b: str) -> Ordering {
+    loop (i: u64 = 0, j: u64 = 0, digits: bool = false) {
+        if i >= a.len() && j >= b.len() { break .Equal }
+        // A side that ran out sorts first, as the shorter list does in Python.
+        if digits && i >= a.len() { break .Less }
+        if digits && j >= b.len() { break .Greater }
+        let i_end = run_end(a, i, digits)
+        let j_end = run_end(b, j, digits)
+        let order = if digits {
+            compare_digits(a[i..i_end], b[j..j_end])
+        } else {
+            std.text.cmp(a[i..i_end], b[j..j_end])
+        }
+        if !(order is .Equal) { break order }
+        continue(i_end, j_end, !digits)
+    }
+}

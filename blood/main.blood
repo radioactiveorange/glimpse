@@ -1,0 +1,190 @@
+/// `glimpse [FOLDER | COLLECTION]`: shows the images of a folder or a saved collection. Without
+/// an argument it lists the collections.
+namespace glimpse
+
+const TITLE: str = "Glimpse"
+
+/// What the texture on the GPU shows.
+@derive(Eq)
+struct Look {
+    picture: str = ""
+    across: bool = false
+    down: bool = false
+    gray: bool = false
+    lod: image.Lod = .Natural
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let seed = std.rand.below(std.u64.MAX) ?? std.sys.Clock.now()
+        let a = glimpse.app.App.new(seed)
+        let at = glimpse.jobs.Places {
+            collections: glimpse.collections.default_dir() ?? ""
+            home: std.sys.home_dir() ?? ""
+            settings: glimpse.settings.default_path()
+        }
+        a.refresh(glimpse.collections.list(at.collections), "")
+        a.apply(glimpse.settings.read(at.settings))
+        let args = std.os.args()
+        if !args.is_empty() && !args[0].starts_with("--") && !open_named(mut a, args[0]) {
+            std.sys.Stdio.eprintln("glimpse: no folder or collection named ${args[0]}")
+            return 1
+        }
+        run(mut a, at, args.contains("--headless-render"))
+    }
+}
+
+/// Asks for the folder or collection called `name`. Returns false when there is neither.
+priv fn open_named(mut a: glimpse.app.App, name: str) -> bool needs { std.sys.Fs } {
+    if glimpse.library.leads_to_dir(name) {
+        a.prepare(.None)
+        a.setup.timer = .Off
+        // The settings take only full paths, but the command line may use a relative one.
+        a.setup.folder = if name.starts_with("/") { name.clone() } else { std.path.resolve(name) ?? name.clone() }
+        a.job = .Start
+        return true
+    }
+    for i in 0..a.collections.len() {
+        if a.collections[i].name == name {
+            a.prepare(.Some(i))
+            a.setup.timer = .Off
+            a.job = .Start
+            return true
+        }
+    }
+    false
+}
+
+priv fn shell(a: glimpse.app.App, mut sh: ui.app.Shell<ui.app.Main, glimpse.app.Msg>) {
+    // The title names the image on screen, which can be a moment behind the session.
+    let path = if !a.picture.is_empty() { a.picture.clone() } else if a.session.current() is .Some(p) { p.to_owned() } else { "" }
+    let title = if a.screen != .Viewer { TITLE.clone() } else if path.is_empty() { "$TITLE - ${a.title}" } else {
+        glimpse.library.base_name(path)
+    }
+    sh.window(ui.app.MAIN, title, 1000.0, 700.0)
+    if a.countdown.state == .Running || a.controls_shown() {
+        sh.every("second", std.time.millis(1000), .Second)
+    }
+    if a.busy { sh.every("answers", std.time.millis(15), .Poll) }
+}
+
+/// Runs the window until it closes. With `still`, each frame waits for the images it shows, because
+/// a headless render ends as soon as nothing moves.
+priv fn run(mut a: glimpse.app.App, at: glimpse.jobs.Places, still: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    let r = ui.app.Runner.open<ui.app.Main, glimpse.app.Msg>()
+    defer r.close()
+    let asks = std.sync.Channel.new<glimpse.loader.Ask>(0)
+    defer std.sync.Channel.release(move asks)
+    let answers = std.sync.Channel.new<glimpse.loader.Answer>(0)
+    defer std.sync.Channel.release(move answers)
+    // The ticket of the scan to go on with. Any other scan stops.
+    let live = std.sync.Atomic.new<u64>(0)
+    let g = glimpse.gallery.Gallery.new(glimpse.gallery.LIMIT)
+    let look = Look {}
+    let opened = false
+    let failed = false
+    let saved = a.settings()
+    scope {
+        let first = fork { glimpse.loader.serve(asks, answers, live) }
+        let second = fork { glimpse.loader.serve(asks, answers, live) }
+        defer {
+            live.store(0, .Release)
+            asks.close()
+            std.tasks.Task.join_ok(move first)
+            std.tasks.Task.join_ok(move second)
+        }
+        while !failed && r.next(mut a, shell, glimpse.view.draw, glimpse.view.on) {
+            if r.window(ui.app.MAIN) is .Some(info) {
+                opened = true
+                a.window = glimpse.viewport.Extent { w: info.w.to_u64(), h: info.h.to_u64() }
+                a.scale = info.scale
+                let changed = false
+                if a.job != .Nothing { glimpse.jobs.run(mut a, at); changed = true }
+                while answers.try_recv() is .Ok(answer) { glimpse.jobs.take(mut a, mut g, move answer, at.collections); changed = true }
+                dispatch(mut a, mut g, asks, live)
+                while still && g.busy() {
+                    let .Ok(answer) = try answers.recv() else { break }
+                    glimpse.jobs.take(mut a, mut g, move answer, at.collections)
+                    dispatch(mut a, mut g, asks, live)
+                    changed = true
+                }
+                // The file can have changed since a texture was made from the same path.
+                if g.show(mut a) { look = Look {}; changed = true }
+                // The image that just appeared makes room to read the one after it.
+                dispatch(mut a, mut g, asks, live)
+                if a.busy != g.busy() { a.busy = g.busy(); changed = true }
+                let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                    if draw_icons(mut a, mut sh) { changed = true }
+                    if upload(mut a, g, mut look, mut sh, info.scale) { changed = true }
+                    if a.history && a.screen == .Viewer && place_thumbs(mut a, mut sh) { changed = true }
+                }
+                if changed { r.invalidate(ui.app.MAIN) }
+                remember(a, mut saved, at.settings)
+            } else if !opened && r.open_error_count() > 0 { failed = true }
+        }
+    }
+    remember(a, mut saved, at.settings)
+    if failed { 2 } else { 0 }
+}
+
+/// Hands the loaders what the app needs next, and stops a scan it no longer needs.
+priv fn dispatch(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, asks: std.sync.Channel<glimpse.loader.Ask>, live: std.sync.Atomic<u64>) {
+    live.store(if a.scan is .Some(scan) { scan.ticket } else { 0 }, .Release)
+    Vec.drain_with(g.asks(mut a)) { move ask => let _ = asks.send(move ask) }
+}
+
+priv fn remember(a: glimpse.app.App, mut saved: glimpse.settings.Settings, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if (try glimpse.settings.keep(mut saved, a.settings(), path)) is .Err(e) {
+        std.sys.Stdio.eprintln("glimpse: ${e.path}: ${e.kind.message()}")
+    }
+}
+
+/// Puts the image on the GPU when it, its changes or the size the window needs are new. Returns
+/// whether it did.
+priv fn upload(mut a: glimpse.app.App, g: glimpse.gallery.Gallery, mut look: Look, mut sh: ui.Window, scale: f32) -> bool needs { ui.WindowHost } {
+    if a.extent.w == 0 { return false }
+    let shown = a.viewport.shown(a.extent, a.stage())
+    let need_w = (shown.w.to_f32() * scale).to_u32()
+    let need_h = (shown.h.to_f32() * scale).to_u32()
+    let lod = image.lod_for(a.extent.w.to_u32(), a.extent.h.to_u32(), need_w, need_h)
+    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, lod }
+    if want == look { return false }
+    let .Some(shot) = g.shot(a.picture) else { return false }
+    // Scaling first leaves fewer pixels to change.
+    let img = glimpse.pixels.scaled(shot.image, lod) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => shot.image.clone()
+    }
+    if a.gray { glimpse.pixels.grayscale(mut img) }
+    if a.flipped_across { glimpse.pixels.flip_across(mut img) }
+    if a.flipped_down { glimpse.pixels.flip_down(mut img) }
+    a.texture = sh.replace_image(a.texture, img.pixels, img.w.to_u64(), img.h.to_u64())
+    look = move want
+    true
+}
+
+/// Draws the icons for the buttons when the screen's scale is new. Returns whether it did.
+priv fn draw_icons(mut a: glimpse.app.App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let side = (a.icon_side() * a.scale).round().to_u64()
+    if side == a.icons.side { return false }
+    let old = std.mem.replace(mut a.icons, glimpse.icons.Icons { side })
+    for icon in glimpse.icons.ALL {
+        a.icons.textures.push(if (try glimpse.icons.draw(icon, side)) is .Ok(img) {
+            sh.replace_image(old.texture(icon), img.pixels, side, side)
+        } else { old.texture(icon) })
+    }
+    true
+}
+
+/// Puts the thumbnails in view on the GPU, and frees old ones. Returns whether it did.
+priv fn place_thumbs(mut a: glimpse.app.App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let seen = a.seen().to_vec()
+    let unsent = a.thumbs.unsent(seen)
+    for path in unsent {
+        let texture = if a.thumbs.picture(path) is .Some(img) {
+            sh.replace_image(a.thumbs.texture(path), img.pixels, img.w.to_u64(), img.h.to_u64())
+        } else { ui.ImageId.none() }
+        if !texture.is_none() { a.thumbs.sent(path, texture) }
+    }
+    for texture in a.thumbs.spare(seen) { sh.release_image(texture) }
+    !unsent.is_empty()
+}

@@ -1,0 +1,158 @@
+/// Plays the loaders by hand, so that answers can come late, twice or in the wrong order.
+namespace glimpse.gallery
+
+/// An image of `bytes` bytes.
+priv fn shot(bytes: u64) -> Result<glimpse.loader.Shot, str> {
+    let dark = glimpse.pixels.Rgb { r: 1, g: 2, b: 3 }
+    .Ok(glimpse.loader.Shot {
+        image: image.Image { w: (bytes / 4).to_u32(), h: 1, pixels: Vec.filled(bytes, 0) }
+        small: image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }
+        plain: dark, gray: dark
+    })
+}
+
+priv fn session() -> glimpse.app.App {
+    let a = glimpse.app.App.new(3)
+    a.begin("Trip", ["a", "b", "c", "d"], false)
+    a
+}
+
+/// The paths `g` asks for now.
+priv fn wanted(mut g: Gallery, mut a: glimpse.app.App) -> str {
+    let out: Vec<str> = []
+    for ask in g.asks(mut a) { if ask is .Decode { path } { out.push(path.clone()) } }
+    std.text.join(out, ",")
+}
+
+test "the current image is read first, then the one after it" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    assert wanted(mut g, mut a) == "a" && g.busy()
+    assert wanted(mut g, mut a) == ""
+    g.keep(a, "a", shot(4))
+    assert g.show(mut a) && a.picture == "a" && a.extent.w == 1
+    assert wanted(mut g, mut a) == "b"
+    g.keep(a, "b", shot(8))
+    a.update(.Next)
+    // Read ahead of time: it shows at once.
+    assert g.show(mut a) && a.picture == "b" && a.extent.w == 2
+    assert !g.show(mut a)
+}
+
+test "a late image does not show, and is still there to go back to" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    assert wanted(mut g, mut a) == "a"
+    a.update(.Next)
+    assert wanted(mut g, mut a) == "b"
+    a.update(.Next)
+    // Both loaders are taken.
+    assert wanted(mut g, mut a) == ""
+    g.keep(a, "a", shot(4))
+    assert !g.show(mut a) && a.picture == "" && a.extent.w == 0
+    assert wanted(mut g, mut a) == "c"
+    g.keep(a, "c", shot(12))
+    g.keep(a, "b", shot(8))
+    assert g.show(mut a) && a.picture == "c" && a.extent.w == 3
+    a.update(.Previous)
+    a.update(.Previous)
+    assert g.show(mut a) && a.picture == "a" && a.extent.w == 1
+}
+
+test "the limit counts bytes, and the images shown longest ago go first" {
+    let a = session()
+    let g = Gallery.new(100)
+    for path in ["a", "b", "c"] {
+        g.keep(a, path, shot(40))
+        assert g.show(mut a) && g.bytes() <= 100
+        a.update(.Next)
+    }
+    assert g.shot("a").is_none() && g.shot("b").is_some() && g.shot("c").is_some()
+}
+
+test "an image over the limit shows, and is not read ahead over and over" {
+    let a = session()
+    let g = Gallery.new(100)
+    assert wanted(mut g, mut a) == "a"
+    g.keep(a, "a", shot(400))
+    assert g.show(mut a) && a.extent.w == 100
+    assert wanted(mut g, mut a) == "b"
+    g.keep(a, "b", shot(200))
+    assert g.shot("a").is_some() && g.shot("b").is_none() && !g.busy()
+    assert wanted(mut g, mut a) == ""
+    a.update(.Next)
+    assert wanted(mut g, mut a) == "b"
+    g.keep(a, "b", shot(200))
+    assert g.show(mut a) && a.extent.w == 50
+}
+
+test "a damaged file says why, and is read again when it comes back" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    let _ = wanted(mut g, mut a)
+    g.keep(a, "a", .Err("the file is damaged"))
+    assert g.show(mut a) && a.notice == "Cannot show a: the file is damaged." && a.extent.w == 0
+    assert wanted(mut g, mut a) == "b"
+    g.keep(a, "b", shot(4))
+    a.update(.Next)
+    assert g.show(mut a) && a.notice == ""
+    a.update(.Previous)
+    assert g.shot("b").is_some() && wanted(mut g, mut a) == "a"
+}
+
+test "the old image stays for a moment, then makes room for a notice" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", shot(4))
+    let _ = g.show(mut a)
+    a.update(.Next)
+    for _i in 1..glimpse.app.PATIENCE { a.update(.Poll) }
+    assert a.picture == "a" && a.extent.w == 1
+    a.update(.Poll)
+    assert a.picture == "" && a.extent.w == 0 && a.notice == "Loading b"
+    a.update(.Next)
+    a.update(.Poll)
+    assert a.notice == "Loading c"
+    g.keep(a, "c", shot(4))
+    assert g.show(mut a) && a.notice == "" && a.waiting == 0
+}
+
+test "a new session starts with an empty stage and fresh files" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", shot(4))
+    let _ = g.show(mut a)
+    a.begin("Other", ["a"], false)
+    g.forget()
+    assert a.picture == "" && a.extent.w == 0 && wanted(mut g, mut a) == "a"
+}
+
+/// The path `g` wants a thumbnail of now, or "-".
+priv fn sketch(mut g: Gallery, mut a: glimpse.app.App) -> str {
+    let out = "-"
+    for ask in g.asks(mut a) { if ask is .Sketch { path } { out = path.clone() } }
+    out
+}
+
+test "thumbnails come last, one at a time, and only for the panel" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    // Skips "a" before it was read.
+    a.update(.Next)
+    g.keep(a, "b", shot(4))
+    a.thumbs.put("b", .None)
+    g.keep(a, "c", shot(4))
+    assert sketch(mut g, mut a) == "-" && !g.busy()
+    a.update(.ToggleHistory)
+    assert sketch(mut g, mut a) == "a" && g.busy()
+    assert sketch(mut g, mut a) == "-"
+    // A loader is left for a new image.
+    a.update(.Next)
+    a.update(.Next)
+    assert wanted(mut g, mut a) == "d"
+    a.update(.Random)
+    assert wanted(mut g, mut a) == ""
+    a.thumbs.put("a", .None)
+    g.sketched()
+    assert g.busy()
+}

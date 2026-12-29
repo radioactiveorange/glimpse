@@ -1,0 +1,121 @@
+/// What the collection form and the viewing settings hold while they are open.
+namespace glimpse.form
+
+/// Seconds for the timer choices between "None" and "Custom".
+pub const PRESETS: [u64; 4] = [30, 60, 120, 300]
+pub const MIN_SECONDS: u64 = 5
+pub const MAX_SECONDS: u64 = 3600
+
+/// A collection being created or edited.
+pub struct Form {
+    /// The collection as it was, or `None` for a new one.
+    pub old: Option<glimpse.collections.Collection> = .None
+    pub name: str = ""
+    pub folders: Vec<str> = []
+    /// A folder typed but not added yet.
+    pub entry: str = ""
+    pub order: glimpse.library.Order = glimpse.library.Order {}
+}
+
+/// An empty form, named after the lowest number no collection in `taken` uses.
+pub fn Form.blank(taken: [glimpse.collections.Collection]) -> Form {
+    Form { name: free_name(taken) }
+}
+
+pub fn Form.edit(c: glimpse.collections.Collection) -> Form {
+    Form { old: .Some(c.clone()), name: c.name.clone(), folders: c.paths.clone(), order: c.order() }
+}
+
+priv fn free_name(taken: [glimpse.collections.Collection]) -> str {
+    let n: u64 = 1
+    while taken_by(taken, "Collection $n") { n += 1 }
+    "Collection $n"
+}
+
+priv fn taken_by(taken: [glimpse.collections.Collection], name: str) -> bool {
+    for c in taken {
+        if glimpse.collections.file_for("", c.name) == glimpse.collections.file_for("", name) { return true }
+    }
+    false
+}
+
+/// What is wrong with the form before looking at any file, or an empty string.
+pub fn Form.problem(f: Form) -> str {
+    if f.name.trim().is_empty() { return "Enter a name for the collection." }
+    if !glimpse.collections.usable_name(f.name) { return "The name needs at least one letter or digit." }
+    if f.folders.is_empty() { return "Add at least one folder." }
+    ""
+}
+
+/// Adds `path`. Returns false when it is already in the list.
+pub fn Form.add(mut f: Form, path: str) -> bool {
+    if f.folders.contains(path) { return false }
+    f.folders.push(path.clone())
+    f.entry = ""
+    true
+}
+
+pub fn Form.drop(mut f: Form, i: u64) { f.folders = [f.folders[k].clone() for k in 0..f.folders.len() if k != i] }
+
+/// The collection the form describes, keeping the dates of the one being edited.
+pub fn Form.collection(f: Form, image_count: u64, now: str) -> glimpse.collections.Collection {
+    let created: Option<str> = .Some(now.clone())
+    let used: Option<str> = .None
+    if f.old is .Some(old) {
+        created = old.created_date.clone()
+        used = old.last_used.clone()
+    }
+    glimpse.collections.Collection {
+        name: f.name.trim()
+        paths: f.folders.clone()
+        created_date: move created
+        last_used: move used
+        image_count
+        sort_method: f.order.sort.key()
+        sort_descending: f.order.descending
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Timer { Off, Every(u64), Custom }
+
+/// How the next session runs. Choices here never reach a collection file.
+pub struct Setup {
+    /// Index of the collection to view, or `None` for a folder.
+    pub collection: Option<u64> = .None
+    pub folder: str = ""
+    pub timer: Timer = .Off
+    /// The custom interval as typed.
+    pub seconds: str = "60"
+    pub order: glimpse.library.Order = glimpse.library.Order {}
+}
+
+priv fn is_preset(seconds: u64) -> bool {
+    for n in PRESETS { if n == seconds { return true } }
+    false
+}
+
+/// Selects `seconds`, where zero is no timer.
+pub fn Setup.choose(mut s: Setup, seconds: u64) {
+    if seconds == 0 { s.timer = .Off; return }
+    s.seconds = "$seconds"
+    s.timer = if is_preset(seconds) { .Every(seconds) } else { .Custom }
+}
+
+/// Seconds per image, zero for no timer, or `None` when the custom interval is out of range.
+pub fn Setup.interval(s: Setup) -> Option<u64> {
+    match s.timer {
+        .Off => .Some(0)
+        .Every(n) => .Some(n)
+        .Custom => parse_seconds(s.seconds)
+    }
+}
+
+/// What to say about an interval out of range.
+pub fn range() -> str { "Enter $MIN_SECONDS to $MAX_SECONDS seconds." }
+
+/// Whole seconds from `MIN_SECONDS` to `MAX_SECONDS`.
+pub fn parse_seconds(text: str) -> Option<u64> {
+    let n = std.num.parse_u64(text.trim()) ?? 0
+    if n < MIN_SECONDS || n > MAX_SECONDS { .None } else { .Some(n) }
+}

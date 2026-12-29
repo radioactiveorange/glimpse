@@ -1,0 +1,217 @@
+/// Drives the right-click menu and the boxes over the viewer through a window with no screen.
+namespace glimpse.menu
+
+priv fn step(mut a: glimpse.app.App, move msg: glimpse.app.Msg, move cmds: ui.Cmds<glimpse.app.Msg>) -> ui.Cmds<glimpse.app.Msg> {
+    glimpse.view.on(mut a, move msg, mut cmds)
+    move cmds
+}
+
+priv fn paint_app(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) { glimpse.view.draw(ui.app.MAIN, a, mut v) }
+
+priv fn give(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, input: ui.Input) {
+    w.input_with(mut a, input, paint_app, step)
+    show(mut w, a)
+}
+
+priv fn show(mut w: ui.Scene<glimpse.app.Msg>, a: glimpse.app.App) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+}
+
+priv fn press(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, key: ui.KeyIn) { give(mut w, mut a, .Key { key, mods: ui.Mods {} }) }
+
+priv fn session() -> glimpse.app.App {
+    let a = glimpse.app.App.new(3)
+    a.begin("Trip", ["/t/a.png", "/t/b.png", "/t/c.png"], false)
+    a.extent = glimpse.viewport.Extent { w: 4000, h: 3000 }
+    a.job = .Nothing
+    a
+}
+
+priv fn open(a: glimpse.app.App) -> ui.Scene<glimpse.app.Msg> {
+    let w = ui.Scene.open<glimpse.app.Msg>(256, a.window.w.to_f32(), a.window.h.to_f32())
+    show(mut w, a)
+    w
+}
+
+priv fn panel() -> ui.Id { ui.key("viewer").child("menu").child("down").child("across").child("panel") }
+
+/// Clicks the entry called `label` with the pointer.
+priv fn pick(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, label: str) -> bool {
+    let .Menu(m) = a.over else { return false }
+    let all = items(a, m)
+    for i in 0..all.len() {
+        if all[i] is .Entry { label: name, .. } && name == label {
+            let r = w.rect_of(panel().child("rows").index(i)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            let (x, y) = (r.x + 60.0, r.y + r.h / 2.0)
+            give(mut w, mut a, .Down { x, y })
+            give(mut w, mut a, .Up { x, y })
+            return true
+        }
+    }
+    false
+}
+
+priv fn at(x: u64, y: u64, page: Page) -> glimpse.app.Over { .Menu(Menu { x, y, page }) }
+
+test "the menu and its last row stay in the window in all four corners" {
+    let sizes: [(u64, u64); 3] = [(1000, 700), (640, 480), (400, 220)]
+    for (w, h) in sizes {
+        let a = session()
+        a.window = glimpse.viewport.Extent { w, h }
+        let scene = open(a)
+        for page in [Page.Main, Page.Interval, Page.Zoom, Page.Background, Page.Image] {
+            let corners: [(u64, u64); 4] = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+            for (x, y) in corners {
+                a.over = at(x, y, page)
+                show(mut scene, a)
+                let r = scene.rect_of(panel()) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+                assert r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w.to_f32() && r.y + r.h <= h.to_f32()
+                let m = Menu { x, y, page }
+                let all = items(a, m)
+                if place(m, all, a.window).2 == height(all) {
+                    let last = scene.rect_of(panel().child("rows").index(all.len() - 1)) ?? ui.Rect { x: 0.0, y: 9999.0, w: 0.0, h: 0.0 }
+                    assert last.y + last.h <= r.y + r.h
+                }
+            }
+        }
+    }
+}
+
+test "the menu opens at the pointer" {
+    let a = session()
+    let w = open(a)
+    a.over = at(300, 100, .Main)
+    show(mut w, a)
+    let r = w.rect_of(panel()) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.x == 300.0 && r.y == 100.0
+}
+
+test "picking an entry does it and closes the menu" {
+    let a = session()
+    let w = open(a)
+    a.over = at(300, 40, .Main)
+    show(mut w, a)
+    assert pick(mut w, mut a, "Next")
+    assert a.session.position() == 1 && a.over == .Nothing
+}
+
+test "a page opens in place, and Back returns" {
+    let a = session()
+    let w = open(a)
+    a.over = at(300, 40, .Main)
+    show(mut w, a)
+    assert pick(mut w, mut a, "Background ›")
+    assert a.over == at(300, 40, .Background)
+    assert pick(mut w, mut a, "‹ Back")
+    assert a.over == at(300, 40, .Main)
+    assert pick(mut w, mut a, "Background ›") && pick(mut w, mut a, "Gray")
+    assert a.background == .Gray && a.over == .Nothing
+}
+
+test "a press outside the menu only closes it" {
+    let a = session()
+    let w = open(a)
+    a.over = at(300, 40, .Main)
+    show(mut w, a)
+    give(mut w, mut a, .Down { x: 900.0, y: 650.0 })
+    give(mut w, mut a, .Up { x: 900.0, y: 650.0 })
+    assert a.over == .Nothing && a.grab.is_none() && a.session.position() == 0
+}
+
+test "Escape closes what is over the viewer and stays in the viewer" {
+    let a = session()
+    let w = open(a)
+    for over in [at(300, 40, .Main), at(300, 40, .Zoom), glimpse.app.Over.Shortcuts, glimpse.app.Over.Interval, glimpse.app.Over.Problem] {
+        a.over = over
+        show(mut w, a)
+        press(mut w, mut a, .Right)
+        assert a.session.position() == 0
+        press(mut w, mut a, .Escape)
+        assert a.over == .Nothing && a.screen == .Viewer
+    }
+    press(mut w, mut a, .Escape)
+    assert a.screen == .List
+}
+
+test "time and pointer movement leave the menu open" {
+    let a = session()
+    a.over = at(1, 1, .Main)
+    for msg in [glimpse.app.Msg.Second, glimpse.app.Msg.Stir, glimpse.app.Msg.Drop] { a.update(msg.clone()) }
+    assert a.over == at(1, 1, .Main)
+}
+
+priv fn find(a: glimpse.app.App, page: Page, label: str) -> Option<(bool, bool)> {
+    for item in items(a, Menu { x: 0, y: 0, page }) {
+        if item is .Entry { label: name, enabled, chosen, .. } && name == label { return .Some((enabled, chosen)) }
+    }
+    .None
+}
+
+test "entries follow the state of the session" {
+    let a = session()
+    assert find(a, .Main, "Previous") == .Some((false, false))
+    assert find(a, .Main, "Start timer").is_some() && find(a, .Main, "Stop timer") == .Some((false, false))
+    assert find(a, .Zoom, "Reset the position") == .Some((false, false))
+    assert find(a, .Interval, "1 minute") == .Some((true, true))
+    a.update(.Next)
+    a.update(.TogglePause)
+    a.update(.ZoomIn)
+    a.update(.ToggleHistory)
+    assert find(a, .Main, "Previous") == .Some((true, false))
+    assert find(a, .Main, "Pause timer").is_some() && find(a, .Main, "Stop timer") == .Some((true, false))
+    assert find(a, .Main, "Show history") == .Some((true, true))
+    assert find(a, .Zoom, "Reset the position") == .Some((true, false))
+    a.update(.TogglePause)
+    assert find(a, .Main, "Resume timer").is_some()
+    a.update(.SetInterval(45))
+    assert find(a, .Interval, "Custom: 45 seconds") == .Some((true, true)) && a.interval == 45
+}
+
+test "Random draws a new image and drops the changes, and Next keeps them" {
+    let a = session()
+    a.update(.Next)
+    a.update(.Previous)
+    for msg in [glimpse.app.Msg.ToggleGray, glimpse.app.Msg.FlipAcross, glimpse.app.Msg.FlipDown, glimpse.app.Msg.ZoomIn] { a.update(msg.clone()) }
+    a.update(.Next)
+    assert a.session.position() == 1 && a.gray && a.flipped_across && a.viewport.tenths == 11
+    a.update(.Previous)
+    a.update(.Random)
+    assert a.session.trail() == ["/t/a.png", "/t/c.png"]
+    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport == glimpse.viewport.Viewport {}
+}
+
+test "a custom interval is typed, checked and kept" {
+    let a = session()
+    let w = open(a)
+    a.over = at(300, 40, .Interval)
+    show(mut w, a)
+    assert pick(mut w, mut a, "Custom")
+    assert a.over == .Interval && w.focused() == glimpse.start.field_id(.Interval)
+    a.update(.Seconds("4"))
+    press(mut w, mut a, .Enter)
+    assert a.over == .Interval && a.problem == "Enter 5 to 3600 seconds."
+    a.update(.Seconds("90"))
+    press(mut w, mut a, .Enter)
+    assert a.over == .Nothing && a.countdown.interval == 90 && a.interval == 90
+}
+
+test "every shortcut in the list works as listed" {
+    for s in glimpse.keys.all() {
+        for (key, mods) in s.on {
+            let by_key = session()
+            by_key.update(.Next)
+            let by_msg = session()
+            by_msg.update(.Next)
+            let w = open(by_key)
+            w.input_with(mut by_key, .Key { key, mods }, paint_app, step)
+            by_msg.update(s.msg.clone())
+            assert by_key.settings() == by_msg.settings() && by_key.viewport == by_msg.viewport
+            assert by_key.session.position() == by_msg.session.position() && by_key.screen == by_msg.screen
+            assert by_key.flipped_across == by_msg.flipped_across && by_key.flipped_down == by_msg.flipped_down
+            assert by_key.countdown == by_msg.countdown
+        }
+    }
+    assert glimpse.keys.hint(.FlipDown) == "V"
+}

@@ -1,0 +1,55 @@
+/// Where the history panel is scrolled. Every row is equally high, so the offset alone says which
+/// rows to draw.
+namespace glimpse.strip
+
+/// Height of a row in points.
+pub const ROW: u64 = 56
+/// Offsets are in 64ths of a point, so that slow scrolling adds up.
+const FINE: i64 = 64
+
+@derive(Copy, Eq, Show)
+pub struct Strip { priv top: i64 = 0 }
+
+/// Scrolled to the first row.
+pub fn Strip.new() -> Strip { Strip {} }
+
+/// The panel's content: how many rows there are, and how much of them fits in points.
+@derive(Copy)
+pub struct Space { pub rows: u64, pub height: u64 }
+
+priv fn Space.limit(s: Space) -> i64 {
+    let all = s.rows * ROW
+    if all > s.height { (all - s.height).to_i64() * FINE } else { 0 }
+}
+
+priv fn Strip.settle(mut s: Strip, space: Space) { s.top = std.num.clamp(s.top, 0, space.limit()) }
+
+/// Moves the content up by `by` 64ths of a point.
+pub fn Strip.scroll(mut s: Strip, by: i64, space: Space) {
+    s.top = s.top.saturating_add(by)
+    s.settle(space)
+}
+
+/// Scrolls as little as needed to show all of `row`.
+pub fn Strip.follow(mut s: Strip, row: u64, space: Space) {
+    let above = (row * ROW).to_i64() * FINE
+    let below = above + ROW.to_i64() * FINE - space.height.to_i64() * FINE
+    if s.top > above { s.top = above } else if s.top < below { s.top = below }
+    s.settle(space)
+}
+
+/// The rows to draw, for `View.list`.
+pub fn Strip.shown(s: Strip, space: Space) -> ui.ListAt {
+    let at = s
+    at.settle(space)
+    let first = at.top.to_u64() / (ROW * 64)
+    let within = at.top - (first * ROW).to_i64() * FINE
+    ui.ListAt {
+        first
+        end: std.num.min(first + space.height / ROW + 2, space.rows)
+        anchor: first
+        top: -(within.to_f32() / 64.0)
+        sticky: .None
+        count: space.rows
+    }
+}

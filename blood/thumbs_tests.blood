@@ -1,0 +1,60 @@
+/// Plays the renderer with numbered textures.
+namespace glimpse.thumbs
+
+priv fn dot() -> Option<image.Image> { .Some(image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }) }
+
+/// Does what the window does for the rows in `seen`: frees and sends. Returns how many went out.
+priv fn turn(mut t: Thumbs, seen: Vec<str>, mut free: Vec<ui.ImageId>) -> u64 {
+    let unsent = t.unsent(seen)
+    for path in unsent {
+        let id = t.texture(path)
+        if id.is_none() { id = free.pop() ?? ui.ImageId.none() }
+        t.sent(path, id)
+    }
+    for id in t.spare(seen) { free.push(id) }
+    unsent.len()
+}
+
+priv fn ids(n: u32) -> Vec<ui.ImageId> { [ui.ImageId { raw: i + 1 } for i in 0..n] }
+
+test "a long session never holds more textures than its share" {
+    let t = Thumbs.new()
+    let free = ids(200)
+    for i in 0..400u64 {
+        t.put("$i", dot())
+        let seen: Vec<str> = ["$j" for j in std.num.max(i, 12) - 12..i + 1]
+        let _ = turn(mut t, seen, mut free)
+        assert 200 - free.len() <= SLOTS
+        for path in seen { assert !t.texture(path).is_none() }
+    }
+    // Scrolled back to the start: those come back from the pixels that were kept.
+    let seen: Vec<str> = ["$j" for j in 0..12u64]
+    assert t.texture("0").is_none()
+    assert turn(mut t, seen, mut free) == 12
+    assert turn(mut t, seen, mut free) == 0
+    assert !t.texture("0").is_none() && 200 - free.len() == SLOTS
+}
+
+test "old pictures are forgotten and can be made again" {
+    let t = Thumbs.new()
+    for i in 0..KEPT + 3 { t.put("$i", dot()) }
+    assert t.pictures.len() == KEPT && !t.knows("2") && t.knows("3")
+}
+
+test "a file that cannot be shown is known, but has no picture to send" {
+    let t = Thumbs.new()
+    t.put("bad", .None)
+    assert t.knows("bad") && t.unsent(["bad", "new"]).is_empty()
+}
+
+test "a new session sends its pictures again to the same textures" {
+    let t = Thumbs.new()
+    let free = ids(3)
+    t.put("a", dot())
+    assert turn(mut t, ["a", "a"], mut free) == 1
+    let id = t.texture("a")
+    t.forget()
+    assert !t.knows("a") && turn(mut t, ["a"], mut free) == 0
+    t.put("a", dot())
+    assert turn(mut t, ["a"], mut free) == 1 && t.texture("a") == id && free.len() == 2
+}

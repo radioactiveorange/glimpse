@@ -1,0 +1,38 @@
+namespace glimpse.viewport
+
+const WINDOW: Extent = Extent { w: 1000, h: 500 }
+
+test "fit keeps the shape and touches the window" {
+    assert fit(Extent { w: 4000, h: 1000 }, WINDOW) == Extent { w: 1000, h: 250 }
+    assert fit(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 500, h: 500 }
+    assert fit(Extent { w: 0, h: 9 }, WINDOW) == Extent { w: 0, h: 0 }
+}
+
+test "zoom scales large images from fit and small ones from their own size" {
+    let v = Viewport { tenths: 20 }
+    assert v.shown(Extent { w: 4000, h: 1000 }, WINDOW) == Extent { w: 2000, h: 500 }
+    assert v.shown(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 200, h: 200 }
+}
+
+test "zoom steps return to exactly fit and stop at the limits" {
+    let v = Viewport {}
+    for _i in 0..7 { v.zoom_in() }
+    for _i in 0..7 { v.zoom_out() }
+    assert v == Viewport {}
+    for _i in 0..200 { v.zoom_out() }
+    assert v.tenths == 1
+    for _i in 0..200 { v.zoom_in() }
+    assert v.tenths == 100
+}
+
+test "panning stops at the image edge when zoomed, and at a quarter window when not" {
+    let image = Extent { w: 4000, h: 1000 }
+    let v = Viewport { tenths: 20 }
+    v.pan(9999, -9999, image, WINDOW)
+    assert v.pan_x == 550 && v.pan_y == -50
+    let w = Viewport {}
+    w.pan(-9999, 9999, image, WINDOW)
+    assert w.pan_x == -125 && w.pan_y == 125
+    w.reset()
+    assert w == Viewport {}
+}

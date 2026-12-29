@@ -1,0 +1,133 @@
+/// Pixel work on decoded RGBA images: grayscale, flips, downscaling and the adaptive background.
+namespace glimpse.pixels
+
+/// The most pixels `image.resample` accepts.
+const RESAMPLE_LIMIT: u64 = 32_000_000
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+priv fn luma(r: u8, g: u8, b: u8) -> u8 { ((r.to_u32() * 11 + g.to_u32() * 16 + b.to_u32() * 5) / 32).to_u8() }
+
+/// Turns `img` gray with the weights Qt uses.
+pub fn grayscale(mut img: image.Image) {
+    for i in 0..img.pixels.len() / 4 {
+        let at = i * 4
+        let gray = luma(img.pixels[at], img.pixels[at + 1], img.pixels[at + 2])
+        img.pixels[at] = gray
+        img.pixels[at + 1] = gray
+        img.pixels[at + 2] = gray
+    }
+}
+
+/// Mirrors `img` left to right.
+pub fn flip_across(mut img: image.Image) {
+    let w = img.w.to_u64()
+    for y in 0..img.h.to_u64() {
+        for x in 0..w / 2 { swap_pixels(mut img.pixels, y * w + x, y * w + w - 1 - x) }
+    }
+}
+
+/// Mirrors `img` top to bottom.
+pub fn flip_down(mut img: image.Image) {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    for y in 0..h / 2 {
+        for x in 0..w { swap_pixels(mut img.pixels, y * w + x, (h - 1 - y) * w + x) }
+    }
+}
+
+priv fn swap_pixels(mut px: [u8], a: u64, b: u64) {
+    for c in 0..4u64 { px.swap(a * 4 + c, b * 4 + c) }
+}
+
+/// Averages each 2x2 block, dropping an odd last row or column.
+priv fn halve(img: image.Image) -> image.Image {
+    let w = img.w.to_u64()
+    let out_w = w / 2
+    let out_h = img.h.to_u64() / 2
+    let pixels: Vec<u8> = Vec.with_capacity(out_w * out_h * 4)
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let at = (y * 2 * w + x * 2) * 4
+            for c in 0..4u64 {
+                let top = img.pixels[at + c].to_u32() + img.pixels[at + 4 + c].to_u32()
+                let bottom = img.pixels[at + w * 4 + c].to_u32() + img.pixels[at + w * 4 + 4 + c].to_u32()
+                pixels.push(((top + bottom + 2) / 4).to_u8())
+            }
+        }
+    }
+    image.Image { w: out_w.to_u32(), h: out_h.to_u32(), pixels }
+}
+
+/// `img` at tier `lod`. The GPU draws images without mipmaps, so a photo shown small needs this
+/// to stay smooth.
+pub fn scaled(img: image.Image, lod: image.Lod) -> image.Image fails { image.Error } {
+    let (w, h) = image.lod_size(img.w, img.h, lod)
+    if img.w.to_u64() * img.h.to_u64() > RESAMPLE_LIMIT {
+        let half = halve(img)
+        if w >= half.w { return half }
+        return image.resample(half, w, h, .Bilinear)?
+    }
+    image.resample(img, w, h, .Bilinear)?
+}
+
+/// A dark color taken from the image: the best of its five most common ones, by darkness,
+/// moderate saturation and frequency. With `gray`, as if the image were gray.
+pub fn backdrop(img: image.Image, gray: bool) -> Rgb {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    if w == 0 || h == 0 { return Rgb { r: 40, g: 40, b: 40 } }
+    let step = std.num.max(std.num.min(w, h) / 50, 1)
+    let counts: Map<u32, u64> = Map.new()
+    let x: u64 = 0
+    while x < w {
+        let y: u64 = 0
+        while y < h {
+            let at = (y * w + x) * 4
+            let (r, g, b) = (img.pixels[at], img.pixels[at + 1], img.pixels[at + 2])
+            let shade = luma(r, g, b).to_u32()
+            let rgb = if gray { shade * 65793 } else { r.to_u32() << 16 | g.to_u32() << 8 | b.to_u32() }
+            counts.insert(rgb, (counts.lookup(rgb) ?? 0) + 1)
+            y += step
+        }
+        x += step
+    }
+    let common: Vec<(u32, u64)> = []
+    counts.for_each { rgb, n => common.push((rgb, n)) }
+    common.sort_by { a, b => b.1.cmp(a.1) }
+    let best: Option<u32> = .None
+    let best_score: f64 = -1.0
+    for i in 0..std.num.min(common.len(), 5) {
+        let (score, brightness) = rate(common[i].0, common[i].1.to_f64() / common[0].1.to_f64())
+        if score > best_score && brightness < 200.0 {
+            best_score = score
+            best = .Some(common[i].0)
+        }
+    }
+    if best is .Some(rgb) { dim(rgb, 7) } else { dim(common[0].0, 4) }
+}
+
+/// How well a color works behind an image, and its brightness from 0 to 255.
+priv fn rate(rgb: u32, frequency: f64) -> (f64, f64) {
+    let c = unpack(rgb)
+    let brightness = 0.2126 * c.r.to_f64() + 0.7152 * c.g.to_f64() + 0.0722 * c.b.to_f64()
+    let high = std.num.max(std.num.max(c.r, c.g), c.b).to_f64()
+    let low = std.num.min(std.num.min(c.r, c.g), c.b).to_f64()
+    let saturation = if high > 0.0 { (high - low) / high } else { 0.0 }
+    let moderate = if saturation < 0.5 { saturation } else { 1.0 - saturation }
+    ((255.0 - brightness) / 255.0 * 0.5 + moderate * 0.3 + frequency * 0.2, brightness)
+}
+
+priv fn unpack(rgb: u32) -> Rgb {
+    Rgb { r: (rgb >> 16 & 255).to_u8(), g: (rgb >> 8 & 255).to_u8(), b: (rgb & 255).to_u8() }
+}
+
+priv fn dim(rgb: u32, tenths: u32) -> Rgb {
+    let c = unpack(rgb)
+    Rgb {
+        r: (c.r.to_u32() * tenths / 10).to_u8()
+        g: (c.g.to_u32() * tenths / 10).to_u8()
+        b: (c.b.to_u32() * tenths / 10).to_u8()
+    }
+}

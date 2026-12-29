@@ -1,0 +1,295 @@
+namespace glimpse.jobs
+
+/// A disk that refuses every write.
+layer Full: std.sys.Fs needs { std.sys.Fs } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
+    ..
+}
+
+priv fn at() -> Places { Places { collections: "/c", home: "/home/me", settings: "" } }
+
+/// Two folders of images, and an app that shows what is in `/c`.
+priv fn desk() -> glimpse.app.App needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/photos")?
+    std.sys.Fs.make_dir_all("/home/me/Pictures")?
+    std.sys.write_text("/photos/b.png", "")?
+    std.sys.write_text("/photos/a.png", "")?
+    std.sys.write_text("/home/me/Pictures/c.jpg", "")?
+    glimpse.app.App.new(1)
+}
+
+priv fn send(mut a: glimpse.app.App, move msg: glimpse.app.Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    a.update(move msg)
+    run(mut a, at())
+    search(mut a)
+}
+
+/// Does the scan the app asks for, if any, in place of a loader.
+priv fn search(mut a: glimpse.app.App) needs { std.sys.Fs, std.sys.Clock } {
+    let g = glimpse.gallery.Gallery.new(0)
+    if a.scan is .Some(scan) {
+        let images = glimpse.library.scan(scan.roots) { _n => true } ?? []
+        let sorted = glimpse.library.arrange(move images, scan.order) { _n => true }
+        take(mut a, mut g, .Scanned { ticket: scan.ticket, images: move sorted }, "/c")
+    }
+}
+
+priv fn create(mut a: glimpse.app.App, name: str, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    send(mut a, .NewCollection)
+    send(mut a, .Name(name.clone()))
+    send(mut a, .Entry(folder.clone()))
+    send(mut a, .AddFolder)
+    send(mut a, .Save)
+}
+
+test "a new collection is saved, listed and selected" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        send(mut a, .NewCollection)
+        assert a.form.name == "Collection 1"
+        send(mut a, .Entry("~/Pictures/"))
+        send(mut a, .AddFolder)
+        assert a.form.folders[0] == "/home/me/Pictures" && a.form.entry.is_empty()
+        send(mut a, .SortBy(.Name))
+        send(mut a, .Descending(true))
+        send(mut a, .Save)
+        assert a.problem == "" && a.screen == .List && a.selected == .Some(0)
+        let c = glimpse.collections.read("/c/Collection 1.json")?
+        assert c.image_count == 1 && c.sort_method == "name" && c.sort_descending
+        assert c.created_date.is_some() && c.last_used.is_none()
+        send(mut a, .NewCollection)
+        assert a.form.name == "Collection 2"
+    }
+}
+
+test "a folder that was typed but not added is saved too" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        send(mut a, .NewCollection)
+        send(mut a, .Entry("/photos"))
+        send(mut a, .Save)
+        assert a.screen == .List && a.collections[0].paths == ["/photos"]
+    }
+}
+
+test "the form refuses what cannot be saved, and says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        create(mut a, "Trip", "/photos")
+        send(mut a, .NewCollection)
+        send(mut a, .Save)
+        assert a.problem == "Add at least one folder."
+        send(mut a, .Entry("Pictures"))
+        send(mut a, .AddFolder)
+        assert a.problem.starts_with("Type the full path")
+        send(mut a, .Entry("/photos/a.png"))
+        send(mut a, .AddFolder)
+        assert a.problem == "/photos/a.png is not a folder."
+        send(mut a, .Entry("/photos"))
+        send(mut a, .AddFolder)
+        send(mut a, .Entry("/photos/"))
+        send(mut a, .AddFolder)
+        assert a.problem == "/photos is already in the list." && a.form.folders.len() == 1
+        send(mut a, .Entry(""))
+        send(mut a, .Name("  "))
+        send(mut a, .Save)
+        assert a.problem == "Enter a name for the collection."
+        send(mut a, .Name("?!"))
+        send(mut a, .Save)
+        assert a.problem == "The name needs at least one letter or digit."
+        send(mut a, .Name("Trip!"))
+        send(mut a, .Save)
+        assert a.problem.starts_with("The name Trip! is taken.")
+        assert a.screen == .Form && glimpse.collections.list("/c").len() == 1
+    }
+}
+
+test "editing keeps the dates, and a rename leaves one file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        let old = glimpse.collections.Collection {
+            name: "Trip", paths: ["/photos"], created_date: .Some("2026-01-02T03:04:05"), last_used: .Some("2026-02-03T04:05:06")
+        }
+        glimpse.collections.save("/c", old)?
+        a.refresh(glimpse.collections.list("/c"), "Trip")
+        send(mut a, .EditCollection)
+        send(mut a, .Name("Tour"))
+        send(mut a, .Save)
+        assert a.problem == "" && a.collections.len() == 1
+        let c = a.collections[0].clone()
+        assert c.name == "Tour" && c.created_date == old.created_date && c.last_used == old.last_used
+        assert c.image_count == 2
+        send(mut a, .EditCollection)
+        send(mut a, .Name("Tour?"))
+        send(mut a, .Save)
+        assert a.collections.len() == 1 && a.collections[0].name == "Tour?"
+    }
+}
+
+test "a rename that cannot be saved keeps the old collection" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        create(mut a, "Trip", "/photos")
+        send(mut a, .EditCollection)
+        a.update(.Name("Tour"))
+        a.update(.Save)
+        provide { Full } { run(mut a, at()); search(mut a) }
+        assert !a.problem.is_empty() && a.screen == .Form
+        assert glimpse.collections.exists("/c", "Trip") && !glimpse.collections.exists("/c", "Tour")
+    }
+}
+
+test "delete asks first, then removes the collection and no images" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        create(mut a, "Trip", "/photos")
+        send(mut a, .AskDelete)
+        assert a.screen == .Delete && glimpse.collections.exists("/c", "Trip")
+        send(mut a, .Cancel)
+        assert a.screen == .List && a.collections.len() == 1
+        send(mut a, .AskDelete)
+        send(mut a, .Delete)
+        assert a.collections.is_empty() && a.selected.is_none()
+        assert !glimpse.collections.exists("/c", "Trip")
+        assert std.sys.Fs.exists("/photos/a.png")?
+    }
+}
+
+test "a session can use another order without changing the collection" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        create(mut a, "Trip", "/photos")
+        send(mut a, .OpenCollection)
+        send(mut a, .SortBy(.Name))
+        send(mut a, .Descending(true))
+        send(mut a, .Timer(.Every(120)))
+        send(mut a, .Start)
+        assert a.screen == .Viewer
+        assert a.session.trail()[0] == "/photos/b.png"
+        assert a.countdown.state == .Running && a.countdown.interval == 120
+        let c = glimpse.collections.read("/c/Trip.json")?
+        assert c.sort_method == "random" && !c.sort_descending && c.last_used.is_some()
+    }
+}
+
+test "opening a folder checks the path and the custom interval" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        send(mut a, .OpenFolder)
+        send(mut a, .Folder("/nowhere"))
+        send(mut a, .Start)
+        assert a.problem == "/nowhere is not a folder." && a.screen == .Setup
+        send(mut a, .Folder("~/Pictures"))
+        send(mut a, .Timer(.Custom))
+        for wrong in ["", "4", "3601", "ten", "-5"] {
+            send(mut a, .Seconds(wrong.clone()))
+            send(mut a, .Start)
+            assert a.problem == "Enter 5 to 3600 seconds." && a.screen == .Setup
+        }
+        send(mut a, .Seconds(" 5 "))
+        send(mut a, .Start)
+        assert a.last_folder == "/home/me/Pictures" && a.interval == 5
+        assert a.title == "Pictures" && a.countdown.interval == 5
+        assert a.countdown.state == .Running
+        send(mut a, .OpenFolder)
+        assert a.setup.folder == "/home/me/Pictures" && a.setup.seconds == "5"
+        send(mut a, .Folder("/photos"))
+        send(mut a, .Timer(.Off))
+        send(mut a, .Start)
+        assert a.countdown.state == .Off && a.countdown.interval == 60
+    }
+}
+
+test "a file manager that does not start is reported" {
+    // `Process.Test` starts nothing.
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        a.begin("Trip", ["/photos/a.png"], false)
+        send(mut a, .Reveal)
+        assert a.over == .Problem && a.problem.contains("did not start")
+        send(mut a, .Close)
+        assert a.over == .Nothing && a.problem == ""
+    }
+}
+
+test "each system has its own command for showing a folder" {
+    assert opener(.Linux, "/t").program == "xdg-open" && opener(.MacOs, "/t").program == "open"
+    assert opener(.Linux, "/a b/-c").args == ["/a b/-c"]
+}
+
+/// Every file in `/c` with its text.
+priv fn disk() -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/c") ?? []
+    let out = ["${e.name}: ${std.sys.Fs.read_text("/c/${e.name}") ?? ""}" for e in entries]
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+test "a cancelled scan changes nothing on disk, also when its answer comes late" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        let g = glimpse.gallery.Gallery.new(0)
+        create(mut a, "Trip", "/photos")
+        let before = disk()
+        // Rename, and cancel while the images are being counted.
+        send(mut a, .EditCollection)
+        send(mut a, .Name("Tour"))
+        a.update(.Save)
+        run(mut a, at())
+        assert a.scan.is_some()
+        let ticket = a.scans
+        a.update(.StopScan)
+        assert a.scan.is_none() && a.screen == .Form && a.form.name == "Tour"
+        take(mut a, mut g, .Scanned { ticket, images: .Some(["/photos/a.png"]) }, "/c")
+        assert a.screen == .Form && disk() == before
+        // The same for a new collection and for a session.
+        send(mut a, .Cancel)
+        send(mut a, .OpenCollection)
+        a.update(.Start)
+        run(mut a, at())
+        a.update(.Cancel)
+        take(mut a, mut g, .Scanned { ticket: a.scans, images: .Some(["/photos/a.png"]) }, "/c")
+        assert a.screen == .Setup && a.session.current().is_none() && disk() == before
+    }
+}
+
+test "only the newest scan counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        let g = glimpse.gallery.Gallery.new(0)
+        a.update(.OpenFolder)
+        a.update(.Folder("/photos"))
+        a.update(.Start)
+        run(mut a, at())
+        let old = a.scans
+        a.update(.StopScan)
+        a.update(.Folder("~/Pictures"))
+        a.update(.Start)
+        run(mut a, at())
+        take(mut a, mut g, .Found { ticket: old, count: 99 }, "/c")
+        take(mut a, mut g, .Scanned { ticket: old, images: .Some(["/photos/a.png"]) }, "/c")
+        assert a.screen == .Setup && a.found == 0
+        take(mut a, mut g, .Found { ticket: a.scans, count: 7 }, "/c")
+        assert a.found == 7
+        take(mut a, mut g, .Scanned { ticket: a.scans, images: .Some(["/home/me/Pictures/c.jpg"]) }, "/c")
+        assert a.title == "Pictures" && a.session.current() == .Some("/home/me/Pictures/c.jpg")
+    }
+}
+
+test "the form cannot change while its images are counted" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let a = desk()?
+        a.update(.NewCollection)
+        a.update(.Entry("/photos"))
+        a.update(.Save)
+        run(mut a, at())
+        a.update(.Name("Other"))
+        a.update(.DropFolder(0))
+        a.update(.Save)
+        assert a.form.name == "Collection 1" && a.form.folders.len() == 1 && a.job == .Nothing
+        search(mut a)
+        assert glimpse.collections.exists("/c", "Collection 1")
+    }
+}

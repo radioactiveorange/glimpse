@@ -1,0 +1,85 @@
+/// Small versions of the images in the history panel. The renderer holds 256 images, so only the
+/// rows in view and some recent ones are on the GPU. The pixels stay here a while longer.
+namespace glimpse.thumbs
+
+/// The longer side of a thumbnail is at most this many pixels.
+pub const EDGE: u32 = 128
+/// How many thumbnails may be on the GPU, unless more are in view.
+pub const SLOTS: u64 = 120
+/// How many thumbnails to keep. Each takes 64 KB at most.
+pub const KEPT: u64 = 500
+
+/// A thumbnail on the GPU.
+priv struct Slot {
+    path: str
+    texture: ui.ImageId
+    /// Whether the texture shows the newest picture.
+    fresh: bool
+}
+
+pub struct Thumbs {
+    /// The oldest first, with `None` for a file that cannot be shown.
+    priv pictures: Map<str, Option<image.Image>> = Map.new()
+    /// The one sent longest ago first.
+    priv slots: Vec<Slot> = []
+}
+
+pub fn Thumbs.new() -> Thumbs { Thumbs {} }
+
+pub fn Thumbs.knows(t: Thumbs, path: str) -> bool { t.pictures.contains(path) }
+
+/// The thumbnail of the image at `path`, if there is one.
+pub fn Thumbs.picture(t: Thumbs, path: str) -> Option<view image.Image> {
+    if t.pictures.get_view(path) is .Some(known) && known is .Some(img) { .Some(img) } else { .None }
+}
+
+/// Keeps `picture` for `path`, or that the file cannot be shown. Forgets the oldest one when there
+/// are too many.
+pub fn Thumbs.put(mut t: Thumbs, path: str, move picture: Option<image.Image>) {
+    let _ = t.pictures.shift_remove(path)
+    t.pictures.insert(path.clone(), move picture)
+    for slot in mut t.slots { if slot.path == path { slot.fresh = false } }
+    if t.pictures.len() > KEPT {
+        let oldest = t.pictures.keys_view()[0].clone()
+        let _ = t.pictures.shift_remove(oldest)
+    }
+}
+
+/// Drops every picture, so that a new session reads the files as they are now.
+pub fn Thumbs.forget(mut t: Thumbs) {
+    t.pictures.clear()
+    for slot in mut t.slots { slot.fresh = false }
+}
+
+/// The texture for `path`, or none.
+pub fn Thumbs.texture(t: Thumbs, path: str) -> ui.ImageId {
+    for slot in t.slots { if slot.path == path { return slot.texture } }
+    ui.ImageId.none()
+}
+
+/// The paths among `seen` whose picture the GPU does not have.
+pub fn Thumbs.unsent(t: Thumbs, seen: Vec<str>) -> Vec<str> {
+    let sent: Set<str> = Set.new()
+    for slot in t.slots { if slot.fresh { let _ = sent.insert(slot.path.clone()) } }
+    let out: Vec<str> = []
+    for path in seen { if t.picture(path).is_some() && sent.insert(path.clone()) { out.push(path.clone()) } }
+    out
+}
+
+/// Notes that `texture` shows the picture for `path`.
+pub fn Thumbs.sent(mut t: Thumbs, path: str, texture: ui.ImageId) {
+    t.slots.retain { slot => slot.path != path }
+    t.slots.push(Slot { path: path.clone(), texture, fresh: true })
+}
+
+/// Takes the textures that are too many, the oldest first but none in `seen`, for the caller to
+/// free.
+pub fn Thumbs.spare(mut t: Thumbs, seen: Vec<str>) -> Vec<ui.ImageId> {
+    let out: Vec<ui.ImageId> = []
+    let i: u64 = 0
+    while t.slots.len() > SLOTS && i < t.slots.len() {
+        if seen.contains(t.slots[i].path) { i += 1; continue }
+        if t.slots.try_remove(i) is .Some(slot) { out.push(slot.texture) }
+    }
+    out
+}

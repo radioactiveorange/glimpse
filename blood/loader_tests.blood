@@ -1,0 +1,83 @@
+namespace glimpse.loader
+
+/// A two by one bitmap: red, then blue.
+priv fn bitmap() -> Vec<u8> {
+    let img = image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }
+    image.bmp_encode(img) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+}
+
+/// Runs `asks` through one loader and returns its answers.
+priv fn ask(move work: Vec<Ask>, live: u64) -> Vec<Answer> needs { std.sys.Fs, std.sys.Clock } {
+    let asks = std.sync.Channel.new<Ask>(0)
+    defer std.sync.Channel.release(move asks)
+    let answers = std.sync.Channel.new<Answer>(0)
+    defer std.sync.Channel.release(move answers)
+    Vec.drain_with(move work) { move w => let _ = asks.send(move w) }
+    asks.close()
+    let ticket = std.sync.Atomic.new<u64>(live)
+    serve(asks, answers, ticket)
+    let out: Vec<Answer> = []
+    while answers.try_recv() is .Ok(answer) { out.push(move answer) }
+    out
+}
+
+test "images decode, and files that are not images say why" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.write("/p/a.bmp", bitmap())?
+        std.sys.write_text("/p/b.png", "not a picture")?
+        let out = ask([.Decode { path: "/p/a.bmp" }, .Decode { path: "/p/b.png" }, .Decode { path: "/p/c.png" }], 0)
+        assert out.len() == 3
+        assert out[0] is .Decoded { path, shot } && path == "/p/a.bmp" && shot is .Ok(s) && s.image.w == 2
+        assert out[1] is .Decoded { shot: bad, .. } && bad.is_err()
+        assert out[2] is .Decoded { shot: gone, .. } && gone.is_err()
+        let small = ask([.Sketch { path: "/p/a.bmp" }, .Sketch { path: "/p/b.png" }], 0)
+        assert small[0] is .Sketched { small: .Some(img), .. } && img.w == 2 && img.h == 1
+        assert small[1] is .Sketched { path: failed, small: .None } && failed == "/p/b.png"
+    }
+}
+
+test "a scan with a stale ticket stops with nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/a.png", "")?
+        let order = glimpse.library.Order {}
+        let out = ask([.Scan { ticket: 1, roots: ["/p"], order }, .Scan { ticket: 2, roots: ["/p"], order }], 2)
+        assert out[out.len() - 2] is .Scanned { ticket: 1, images: .None }
+        assert out[out.len() - 1] is .Scanned { ticket: 2, images: .Some(found) } && found == ["/p/a.png"]
+    }
+}
+
+test "two loaders on real threads answer everything and stop" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/p")?
+        for i in 0..40 { std.sys.Fs.write("/p/$i.bmp", bitmap())? }
+        let asks = std.sync.Channel.new<Ask>(0)
+        defer std.sync.Channel.release(move asks)
+        let answers = std.sync.Channel.new<Answer>(0)
+        defer std.sync.Channel.release(move answers)
+        let live = std.sync.Atomic.new<u64>(1)
+        let decoded: Set<str> = Set.new()
+        let found: u64 = 0
+        scope {
+            let first = fork { serve(asks, answers, live) }
+            let second = fork { serve(asks, answers, live) }
+            let _ = asks.send(.Scan { ticket: 1, roots: ["/p"], order: glimpse.library.Order { sort: .Name } })
+            for i in 0..40 { let _ = asks.send(.Decode { path: "/p/$i.bmp" }) }
+            asks.close()
+            std.tasks.Task.join_ok(move first)
+            std.tasks.Task.join_ok(move second)
+        }
+        while answers.try_recv() is .Ok(answer) {
+            if answer is .Decoded { path, shot } && shot.is_ok() { let _ = decoded.insert(path.clone()) }
+            if answer is .Scanned { images: .Some(all), .. } { found = all.len() }
+        }
+        assert decoded.len() == 40 && found == 40
+    }
+}
+
+test "a thumbnail keeps the shape of the image" {
+    let img = image.Image { w: 600, h: 200, pixels: Vec.filled(600 * 200 * 4, 9) }
+    let small = shrink(img)?
+    assert small.w == 128 && (small.h == 42 || small.h == 43) && small.pixels.len() == small.w.to_u64() * small.h.to_u64() * 4
+}

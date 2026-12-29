@@ -1,0 +1,68 @@
+# Glimpse in Blood
+
+A port of the Python app in `../src` to [Blood](https://blood-lang.org/) 0.0.26. It reads and
+writes the same collection files, so both apps can be used side by side.
+
+## Run
+
+```sh
+blood run glimpse.main -- /path/to/images   # a folder
+blood run glimpse.main -- "Collection 1"    # a saved collection
+blood run glimpse.main                      # pick from the saved collections
+blood test                                  # needs no window or GPU
+```
+
+Opening a window on Linux needs `wgpu-native` v29 in `/usr/local` and Clang 19 or newer. Without
+`wgpu-native` the app still builds, but it exits with status 2 instead of opening a window.
+
+Without an argument the window lists the saved collections. From there you can create, edit, delete
+and open collections, or open a folder. Folders are typed or pasted as a path, because Blood has no
+file dialog on Linux.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Left, Right | previous, next image |
+| Space | start or pause the timer |
+| F, V, G | flip across, flip down, grayscale |
+| B, H | background, history panel |
+| Ctrl + / - / 0, wheel | zoom in, out, reset |
+| Drag | pan |
+| Right-click | menu, with everything above and more |
+| Wheel over the history panel | scroll it |
+| Escape | collection list and back; cancels a form or a search for images |
+
+When the timer moves on, or on Random, the next image starts without zoom, flips and grayscale. Left
+and Right keep them.
+
+## Settings
+
+The background, grayscale, the history panel, the timer interval and the last folder are saved in
+`glimpse/blood.json` in the user's config folder (`~/.config` on Linux). The Python app keeps its own
+settings file, and neither app reads the other's.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `library`, `natural` | finding and sorting images |
+| `collections`, `settings` | collection files, the settings file |
+| `session` | history and the next image |
+| `countdown`, `viewport`, `strip`, `pixels` | timer, zoom and pan, history scrolling, image processing |
+| `form`, `menu`, `keys` | the collection form and viewing settings, the right-click menu, the shortcuts |
+| `app` | state and messages, with no file or GPU access |
+| `icons` | the button icons, with the shapes of `../icons` |
+| `view`, `start` | what the window shows during a session, and before one |
+| `jobs` | saving, deleting and opening, as `app` asks for it |
+| `loader` | scanning and decoding on two worker threads |
+| `gallery`, `thumbs` | which images and thumbnails to read, keep and drop |
+| `main` | arguments, the window loop, textures |
+| `bench` | times each step for `../bench`, which compares the port with the Python app |
+
+`app` never waits for a file. It says what it needs, `gallery` hands that to a loader, and `jobs.take`
+takes the answer. An answer that comes late, or after a cancel, changes nothing on screen or on disk.
+
+## Not ported yet
+
+- Mouse back and forward buttons, which Blood's `ui` does not deliver.

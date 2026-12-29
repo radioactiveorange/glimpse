@@ -1,0 +1,139 @@
+/// Holds the decoded images and decides what to read next. Answers can come late and in any order:
+/// images are kept by path, and only the one the session is on goes to the screen.
+namespace glimpse.gallery
+
+/// Decoded images may take this many bytes together. A 24-megapixel image takes 96 million.
+pub const LIMIT: u64 = 400_000_000
+/// How many loaders there are. The second one lets a new image overtake one read ahead of time.
+pub const LOADERS: u64 = 2
+
+priv struct Entry { path: str, shot: Result<glimpse.loader.Shot, str> }
+
+pub struct Gallery {
+    /// The least recently shown first.
+    priv entries: Vec<Entry> = []
+    /// Paths that loaders are decoding.
+    priv flying: Vec<str> = []
+    /// The path a loader is making only a thumbnail of, or empty.
+    priv sketching: str = ""
+    /// The last scan handed to a loader.
+    priv ticket: u64 = 0
+    /// Scans that have not been answered.
+    priv scans: u64 = 0
+    priv limit: u64
+    /// An upcoming image that does not fit beside the current one.
+    priv too_big: str = ""
+}
+
+/// An empty gallery that keeps up to `limit` bytes of images.
+pub fn Gallery.new(limit: u64) -> Gallery { Gallery { limit } }
+
+priv fn Entry.bytes(e: Entry) -> u64 { if e.shot is .Ok(shot) { shot.image.pixels.len() } else { 0 } }
+
+priv fn Gallery.index(g: Gallery, path: str) -> Option<u64> {
+    for i in 0..g.entries.len() { if g.entries[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// The decoded image at `path`, if it is here.
+pub fn Gallery.shot(g: Gallery, path: str) -> Option<view glimpse.loader.Shot> {
+    for e in g.entries { if e.path == path && e.shot is .Ok(shot) { return .Some(shot) } }
+    .None
+}
+
+pub fn Gallery.bytes(g: Gallery) -> u64 {
+    let n: u64 = 0
+    for e in g.entries { n += e.bytes() }
+    n
+}
+
+/// Whether an answer is still to come.
+pub fn Gallery.busy(g: Gallery) -> bool { g.scans > 0 || !g.flying.is_empty() || !g.sketching.is_empty() }
+
+/// What to send to the loaders now: a new scan, the current image, when that is here the one after
+/// it, and then the thumbnails that the history panel misses, one at a time.
+pub fn Gallery.asks(mut g: Gallery, mut a: glimpse.app.App) -> Vec<glimpse.loader.Ask> {
+    let out: Vec<glimpse.loader.Ask> = []
+    if a.scan is .Some(scan) && scan.ticket != g.ticket {
+        out.push(.Scan { ticket: scan.ticket, roots: scan.roots.clone(), order: scan.order })
+        g.scans += 1
+        g.ticket = scan.ticket
+    }
+    let current = if a.session.current() is .Some(p) { p.to_owned() } else { return out }
+    if g.index(current).is_none() {
+        let taken = g.flying.len() + if g.sketching.is_empty() { 0 } else { 1 }
+        if !g.flying.contains(current) && taken < LOADERS { g.send(current, mut out) }
+        return out
+    }
+    if !g.flying.is_empty() { return out }
+    if a.session.upcoming(mut a.rng) is .Some(next) && next != g.too_big && g.index(next).is_none() {
+        g.send(next, mut out)
+        return out
+    }
+    if !a.history || !g.sketching.is_empty() { return out }
+    for path in a.seen() {
+        if !a.thumbs.knows(path) {
+            g.sketching = path.clone()
+            out.push(.Sketch { path: path.clone() })
+            return out
+        }
+    }
+    out
+}
+
+/// Notes that a thumbnail was answered.
+pub fn Gallery.sketched(mut g: Gallery) { g.sketching = "" }
+
+priv fn Gallery.send(mut g: Gallery, path: str, mut out: Vec<glimpse.loader.Ask>) {
+    g.flying.push(path.clone())
+    out.push(.Decode { path: path.clone() })
+}
+
+/// Drops every image, so that a new session reads the files as they are now.
+pub fn Gallery.forget(mut g: Gallery) {
+    g.entries.clear()
+    g.too_big = ""
+}
+
+/// Notes that a scan was answered.
+pub fn Gallery.scanned(mut g: Gallery) { g.scans -= std.num.min(g.scans, 1) }
+
+/// Keeps a decoded image, and drops the ones shown longest ago to stay under the limit. The current
+/// image always stays.
+pub fn Gallery.keep(mut g: Gallery, a: glimpse.app.App, path: str, move shot: Result<glimpse.loader.Shot, str>) {
+    g.flying = [p.clone() for p in g.flying if p != path]
+    if g.index(path).is_some() { return }
+    g.entries.push(Entry { path: path.clone(), shot: move shot })
+    let current = if a.session.current() is .Some(p) { p.to_owned() } else { "" }
+    let i: u64 = 0
+    while g.bytes() > g.limit && i < g.entries.len() {
+        if g.entries[i].path == current { i += 1; continue }
+        if g.entries.try_remove(i) is .Some(gone) && gone.path == path { g.too_big = path.clone() }
+    }
+}
+
+/// Puts the current image on screen if it is decoded and not there yet. Returns whether it did.
+pub fn Gallery.show(mut g: Gallery, mut a: glimpse.app.App) -> bool {
+    let current = if a.session.current() is .Some(p) { p.to_owned() } else { return false }
+    if a.picture == current { return false }
+    let .Some(i) = g.index(current) else { return false }
+    let .Some(e) = g.entries.try_remove(i) else { return false }
+    match e.shot {
+        .Ok(shot) => {
+            a.extent = glimpse.viewport.Extent { w: shot.image.w.to_u64(), h: shot.image.h.to_u64() }
+            a.adaptive = shot.plain
+            a.adaptive_gray = shot.gray
+            a.notice = ""
+        }
+        .Err(why) => {
+            a.extent = glimpse.viewport.Extent { w: 0, h: 0 }
+            a.notice = "Cannot show ${glimpse.library.base_name(current)}: $why."
+        }
+    }
+    a.picture = move current
+    a.waiting = 0
+    // A file that failed is read again the next time it comes up.
+    g.entries.retain { old => old.shot.is_ok() }
+    g.entries.push(move e)
+    true
+}

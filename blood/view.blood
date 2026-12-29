@@ -1,0 +1,283 @@
+/// Draws the viewer, and hands the other screens to `start`.
+namespace glimpse.view
+
+priv fn paint(c: glimpse.pixels.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 1.0) }
+
+pub fn draw(_window: ui.app.Main, a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    if a.screen == .Viewer { viewer(a, mut v) } else { glimpse.start.draw(a, mut v) }
+}
+
+/// Applies a message, then moves the keyboard to the field it asked for.
+pub fn on(mut a: glimpse.app.App, move msg: glimpse.app.Msg, mut cmds: ui.Cmds<glimpse.app.Msg>) {
+    a.update(move msg)
+    if a.focus is .Some(f) { cmds.focus(glimpse.start.field_id(f)) }
+    a.focus = .None
+}
+
+priv fn viewer(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let root = v.style(ui.Style { bg: .Some(paint(a.backdrop())) })
+    v.stack("viewer", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("main", ui.Box.fill()) { mut v =>
+            stage(a, mut v)
+            if a.history { history(a, mut v) }
+        }
+        match a.over {
+            .Nothing => {}
+            .Menu(m) => menu(a, m, mut v)
+            .Shortcuts => shortcuts(mut v)
+            .Interval => interval(a, mut v)
+            .Problem => trouble(a, mut v)
+        }
+    }
+    for s in glimpse.keys.all() { for (key, mods) in s.on { v.key(key, mods, s.msg.clone()) } }
+}
+
+/// The right-click menu. A press anywhere else closes it.
+priv fn menu(a: glimpse.app.App, m: glimpse.menu.Menu, mut v: ui.View<glimpse.app.Msg>) {
+    let t = ui.Theme.dark()
+    let items = glimpse.menu.items(a, m)
+    let (x, y, h) = glimpse.menu.place(m, items, a.window)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 7.0
+        pad: ui.Insets.all(glimpse.menu.PAD.to_f32() - 1.0), shadow_blur: 14.0, shadow_dy: 6.0, shadow_alpha: 0.3
+    })
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: veil }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(.Close)
+        v.on_right_click(.Close)
+        v.col("down", ui.Box.fill()) { mut v =>
+            v.spacer("y", .Fixed { pt: 0.0 }, .Fixed { pt: y.to_f32() })
+            v.row("across", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("x", .Fixed { pt: x.to_f32() }, .Fixed { pt: 0.0 })
+                v.col("panel", ui.Box { w: .Fixed { pt: glimpse.menu.WIDTH.to_f32() }, h: .Fixed { pt: h.to_f32() }, style: panel }) { mut v =>
+                    v.scroll("rows", ui.Box.fill()) { mut v =>
+                        for i in 0..items.len() { row(items[i], i, mut v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn row(item: glimpse.menu.Item, i: u64, mut v: ui.View<glimpse.app.Msg>) {
+    let t = ui.Theme.dark()
+    match item {
+        .Rule => {
+            let around = v.style(ui.Style { pad: ui.Insets.xy(4.0, 4.0) })
+            let line = v.style(ui.Style { bg: .Some(t.border) })
+            v.col_ix(i, ui.Box { h: .Fixed { pt: glimpse.menu.RULE.to_f32() }, style: around }) { mut v =>
+                v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+            }
+        }
+        .Entry { label, keys, chosen, enabled, msg } => {
+            let look = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 0.0), radius: 4.0, bg: .Some(ui.Color.clear())
+                hover_bg: if enabled { .Some(ui.Color.over_srgb(t.surface, t.text, 0.12)) } else { .None }
+                opacity: if enabled { 1.0 } else { 0.4 }
+            })
+            let muted = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            v.row_ix(i, ui.Box { h: .Fixed { pt: glimpse.menu.ROW.to_f32() }, align: .Center, style: look }) { mut v =>
+                if enabled { v.on_click(msg.clone()) } else { v.describe(ui.DISABLED, "") }
+                v.text_box("mark", if chosen { "✓" } else { "" }, .Fixed { pt: 18.0 }, .Hug, ui.StyleId.none())
+                v.label(label)
+                v.space()
+                v.text("keys", keys, muted)
+            }
+        }
+    }
+}
+
+priv fn shortcuts(mut v: ui.View<glimpse.app.Msg>) {
+    ui.kit.dialog(mut v, "shortcuts", true, "Keyboard shortcuts", .Dark, .Close) { mut v =>
+        v.col("list", ui.Box { gap: 5.0 }) { mut v =>
+            let all = glimpse.keys.all()
+            for i in 0..all.len() { line(mut v, i, all[i].keys, all[i].does) }
+            line(mut v, all.len(), "Wheel", "Zoom")
+            line(mut v, all.len() + 1, "Drag", "Move the image")
+            line(mut v, all.len() + 2, "Right-click", "Menu")
+        }
+        v.row("answers", ui.Box {}) { mut v =>
+            v.space()
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle {}, .Dark, .Close)
+        }
+    }
+}
+
+priv fn line(mut v: ui.View<glimpse.app.Msg>, i: u64, keys: str, does: str) {
+    let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted) })
+    v.row_ix(i, ui.Box {}) { mut v =>
+        v.text_box("keys", keys, .Fixed { pt: 110.0 }, .Hug, muted)
+        v.text("does", does, ui.StyleId.none())
+    }
+}
+
+/// Asks for a timer interval of any length.
+priv fn interval(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    ui.kit.dialog(mut v, "interval", true, "Timer interval", .Dark, .Close) { mut v =>
+        glimpse.start.seconds(a, mut v, .TakeInterval)
+        if !a.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "", a.problem, .Dark) }
+        v.row("answers", ui.Box { gap: 8.0 }) { mut v =>
+            v.space()
+            ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle {}, .Dark, .Close)
+            ui.kit.button(mut v, "set", "Set", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .TakeInterval)
+        }
+    }
+}
+
+priv fn trouble(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    ui.kit.dialog(mut v, "trouble", true, "That did not work", .Dark, .Close) { mut v =>
+        v.text("why", a.problem, ui.StyleId.none())
+        v.row("answers", ui.Box {}) { mut v =>
+            v.space()
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle {}, .Dark, .Close)
+        }
+    }
+}
+
+/// The image with the timer bar and controls over it.
+priv fn stage(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        // Hugging boxes stop at the window's edge, so everything around the image has a fixed size.
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if a.extent.w > 0 { picture(a, mut v) } else { v.text("notice", a.notice, ui.StyleId.none()) }
+        }
+        overlay(a, mut v)
+    }
+    v.on_input { move e => react(a, e) }
+}
+
+/// Zooms on the wheel, drags with the left button, opens the menu with the right one and wakes the
+/// controls on movement.
+priv fn react(a: glimpse.app.App, e: ui.InputEvent) -> ui.Reply<glimpse.app.Msg> {
+    let x = e.x.to_i64()
+    let y = e.y.to_i64()
+    match e.kind {
+        .Wheel { dy, .. } => if dy < 0.0 { .Send(.ZoomIn) } else if dy > 0.0 { .Send(.ZoomOut) } else { .Pass }
+        .Down { button, .. } => if button == .Left { .Send(.Grab { x, y }) } else if button == .Right {
+            .Send(.OpenMenu(glimpse.menu.Menu { x: std.num.max(x, 0).to_u64(), y: std.num.max(y, 0).to_u64() }))
+        } else { .Pass }
+        .Move => if a.grab.is_some() { .Send(.Drag { x, y }) } else if a.idle > 0 { .Send(.Stir) } else { .Pass }
+        .Up { .. } | .Cancel => .Send(.Drop)
+        _ => .Pass
+    }
+}
+
+/// The image, moved off center by padding the opposite side with twice the pan distance.
+priv fn picture(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let shown = a.viewport.shown(a.extent, a.stage())
+    let size = ui.Size { w: shown.w.to_f32(), h: shown.h.to_f32() }
+    let x = a.viewport.pan_x.to_f32() * 2.0
+    let y = a.viewport.pan_y.to_f32() * 2.0
+    v.spacer("before", .Fixed { pt: std.num.max(x, 0.0) }, .Fixed { pt: 0.0 })
+    v.col("down", ui.Box.fixed(size.w, size.h + std.num.max(y, -y))) { mut v =>
+        v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(y, 0.0) })
+        v.image("image", size, a.texture)
+        v.spacer("below", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(-y, 0.0) })
+    }
+    v.spacer("after", .Fixed { pt: std.num.max(-x, 0.0) }, .Fixed { pt: 0.0 })
+}
+
+priv fn overlay(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let on = a.countdown.state != .Off
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.55)) })
+    let thin = a.whole(3.0)
+    v.col("overlay", ui.Box { w: .Fill, h: .Fill, justify: .End, gap: a.whole(12.0) }) { mut v =>
+        if a.controls_shown() { controls(a, on, mut v) }
+        let left = if on { a.countdown.remaining.to_f32() / a.countdown.interval.to_f32() } else { 0.0 }
+        v.row("timer", ui.Box { h: .Fixed { pt: thin } }) { mut v =>
+            v.rect("left", ui.Box { w: .Fixed { pt: a.stage().w.to_f32() * left }, h: .Fixed { pt: thin }, style: bar })
+        }
+    }
+}
+
+/// The buttons, in the middle of the stage. Every length is a whole number of pixels, and so the
+/// icons are drawn pixel for pixel.
+priv fn controls(a: glimpse.app.App, on: bool, mut v: ui.View<glimpse.app.Msg>) {
+    let pad = a.whole(6.0)
+    let gap = a.whole(4.0)
+    let count = if on { 6.0 } else { 5.0 }
+    let width = count * a.whole(glimpse.app.BUTTON) + (count - 1.0) * gap + 2.0 * pad
+    let room = a.stage().w.to_f32() + 2.0 * glimpse.app.MARGIN.to_f32()
+    let tray = v.style(ui.Style { bg: .Some(ui.Color.srgb(20, 20, 20, 0.72)), radius: 10.0, pad: ui.Insets.all(pad) })
+    v.row("place", ui.Box { h: .Hug }) { mut v =>
+        v.spacer("before", .Fixed { pt: a.whole(std.num.max(room - width, 0.0) / 2.0) }, .Fixed { pt: 0.0 })
+        v.row("controls", ui.Box { w: .Fixed { pt: width }, gap, style: tray }) { mut v =>
+            control(a, mut v, .Previous, "Previous", .Previous)
+            if a.countdown.state == .Running { control(a, mut v, .Pause, "Pause", .TogglePause) } else {
+                control(a, mut v, .Play, "Play", .TogglePause)
+            }
+            if on { control(a, mut v, .Stop, "Stop", .StopTimer) }
+            control(a, mut v, .Next, "Next", .Next)
+            control(a, mut v, .ZoomOut, "Zoom out", .ZoomOut)
+            control(a, mut v, .ZoomIn, "Zoom in", .ZoomIn)
+        }
+    }
+}
+
+/// A square button with an icon, which `label` names for screen readers.
+priv fn control(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>, icon: glimpse.icons.Icon, label: str, move msg: glimpse.app.Msg) {
+    let side = a.whole(glimpse.app.BUTTON)
+    let inner = a.icon_side()
+    // Play and Pause share a key, so that the button keeps the keyboard when it changes.
+    let key = if icon == .Pause { "Play" } else { label }
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let button = v.scope_id().child("button")
+        let look = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.zero(), focus_for: button
+            hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.14)), pressed_bg: .Some(ui.Color.srgb(255, 255, 255, 0.24))
+        })
+        v.button_box("button", "", .Fill, .Fill, look, move msg)
+        v.describe_label(label)
+        let face = v.style(ui.Style { opacity: if v.is_hovered(button) { 1.0 } else { 0.7 }, pad: ui.Insets.all((side - inner) / 2.0) })
+        v.col("face", ui.Box { w: .Fill, h: .Fill, style: face }) { mut v =>
+            v.decorative()
+            v.image("icon", ui.Size { w: inner, h: inner }, a.icons.texture(icon))
+        }
+    }
+}
+
+/// The images seen so far, with their thumbnails once those are made. A click goes back to one.
+priv fn history(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
+    let t = ui.Theme.dark()
+    let panel = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(glimpse.app.MARGIN.to_f32()) })
+    let item = ui.Style {
+        pad: ui.Insets.all(4.0), radius: 5.0, clip_children: true
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08))
+    }
+    let plain = v.style(item)
+    let current = v.style(item.with_bg(ui.Color.over_srgb(t.surface, t.text, 0.16)))
+    let row = glimpse.strip.ROW.to_f32()
+    let trail = a.session.trail()
+    let rows = a.rows()
+    v.col("history", ui.Box { w: .Fixed { pt: glimpse.app.HISTORY_WIDTH.to_f32() }, h: .Fill, style: panel }) { mut v =>
+        v.list("rows", ui.Box.fill(), rows) { mut v =>
+            for i in rows.first..rows.end {
+                let look = if i == a.session.position() { current } else { plain }
+                v.row_ix(i, ui.Box { h: .Fixed { pt: row }, gap: 8.0, align: .Center, style: look }) { mut v =>
+                    v.on_click(.Jump(i))
+                    thumb(a, trail[i], row - 8.0, mut v)
+                    v.label(glimpse.library.base_name(trail[i]))
+                }
+            }
+        }
+        v.on_input { move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.Roll(ui.engine.units(dy)))
+            _ => .Pass
+        } }
+    }
+}
+
+/// The thumbnail of `path` in a square of `side`, which stays empty until it is made.
+priv fn thumb(a: glimpse.app.App, path: str, side: f32, mut v: ui.View<glimpse.app.Msg>) {
+    v.row("thumb", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        let texture = a.thumbs.texture(path)
+        if !texture.is_none() && a.thumbs.picture(path) is .Some(img) {
+            let scale = side / std.num.max(std.num.max(img.w, img.h), 1).to_f32()
+            v.image("image", ui.Size { w: std.num.max(img.w.to_f32() * scale, 1.0), h: std.num.max(img.h.to_f32() * scale, 1.0) }, texture)
+        }
+    }
+}

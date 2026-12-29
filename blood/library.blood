@@ -1,0 +1,155 @@
+/// Finds and orders the image files a viewing session shows.
+namespace glimpse.library
+
+const EXTENSIONS: [str; 5] = ["jpg", "jpeg", "png", "bmp", "gif"]
+
+/// How a collection orders its images.
+@derive(Copy, Eq, Show)
+pub enum Sort { Random, Name, Path, Size, Date }
+
+/// The sort a collection file names, or `None` for a name this version does not know.
+pub fn Sort.parse(name: str) -> Option<Sort> {
+    match name {
+        "random" => .Some(.Random)
+        "name" => .Some(.Name)
+        "path" => .Some(.Path)
+        "size" => .Some(.Size)
+        "date" => .Some(.Date)
+        _ => .None
+    }
+}
+
+/// The name a collection file stores.
+pub fn Sort.key(s: Sort) -> str {
+    match s {
+        .Random => "random"
+        .Name => "name"
+        .Path => "path"
+        .Size => "size"
+        .Date => "date"
+    }
+}
+
+/// What the sort is called in the window.
+pub fn Sort.label(s: Sort) -> str {
+    match s {
+        .Random => "Random (shuffle)"
+        .Name => "Name (alphabetical)"
+        .Path => "Full path"
+        .Size => "File size"
+        .Date => "Date modified"
+    }
+}
+
+/// A sort and its direction, which means nothing for `Random`.
+@derive(Copy, Eq, Show)
+pub struct Order {
+    pub sort: Sort = .Random
+    pub descending: bool = false
+}
+
+/// Changes the sort. `Random` drops the direction.
+pub fn Order.by(mut o: Order, sort: Sort) {
+    o.sort = sort
+    if sort == .Random { o.descending = false }
+}
+
+/// `text` as a full path: `~` expanded, and extra slashes and spaces around it dropped. `None`
+/// when it is not a full path.
+pub fn full_path(text: str, home: str) -> Option<str> {
+    let typed = text.trim()
+    let path = if !home.is_empty() && (typed == "~" || typed.starts_with("~/")) { "$home${typed[1..typed.len()]}" } else { typed }
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, path) { return .None }
+    .Some(std.path.normalize_in(flavor, path))
+}
+
+pub fn is_image(name: str) -> bool {
+    let ext = std.path.extension_in(std.path.host_flavor(), name) ?? ""
+    let lower = std.text.ascii_lower_str(ext)
+    for known in EXTENSIONS { if known == lower { return true } }
+    false
+}
+
+/// The last component of `path`, or all of `path` when it has none.
+pub fn base_name(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone()
+}
+
+/// Whether `path` is a directory once links are followed. A broken link is not.
+pub fn leads_to_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if st is .Ok(s) { s.kind == std.sys.FileKind.Dir } else { false }
+}
+
+/// Appends every image under `root` to `out`. Skips folders it cannot read, and does not
+/// descend into linked folders. Calls `go` with the count so far before each folder, and stops
+/// when it answers false. Returns whether it finished.
+priv fn scan_into(root: str, mut out: Vec<str>, go: |u64| -> bool) -> bool needs { std.sys.Fs } {
+    let pending: Vec<str> = [root.clone()]
+    while !pending.is_empty() {
+        if !go(out.len()) { return false }
+        let dir = pending.pop() ?? ""
+        let entries = std.sys.Fs.list(dir) ?? []
+        let folders: Vec<str> = []
+        for entry in entries {
+            let path = std.path.join(dir, entry.name)
+            match entry.kind {
+                .Dir => folders.push(move path)
+                .Symlink => if is_image(entry.name) && !leads_to_dir(path) { out.push(move path) }
+                .File | .Other => if is_image(entry.name) { out.push(move path) }
+            }
+        }
+        while !folders.is_empty() { pending.push(folders.pop() ?? "") }
+    }
+    true
+}
+
+/// Every image under `roots`, in scan order, or `None` when `go` stopped it.
+pub fn scan(roots: [str], go: |u64| -> bool) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for root in roots { if !scan_into(root, mut out, go) { return .None } }
+    .Some(move out)
+}
+
+/// Size in bytes and modification time in nanoseconds, or zeros for a file that is gone.
+priv fn measure(path: str) -> (u64, i64) needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if st is .Ok(s) { (s.len, s.modified.ns) } else { (0, 0) }
+}
+
+/// `paths` rearranged to follow `order`, which holds each index once.
+priv fn pick(paths: [str], order: [u64]) -> Vec<str> {
+    [paths[i].clone() for i in order]
+}
+
+/// Puts `paths` in the order `by` asks for, or returns `None` when `go` stopped it. Equal items
+/// keep their order, also when descending. `Random` changes nothing: the session draws at random.
+pub fn arrange(move paths: Vec<str>, by: Order, go: |u64| -> bool) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let Order { sort, descending } = by
+    let order: Vec<u64> = [i for i in 0..paths.len()]
+    match sort {
+        .Random => return .Some(move paths)
+        .Name | .Path => {
+            let keys: Vec<str> = []
+            for p in paths {
+                keys.push(std.text.lower(if sort == .Name { base_name(p) } else { p.clone() }))
+            }
+            order.sort_by { a, b => directed(glimpse.natural.compare(keys[a], keys[b]), descending) }
+        }
+        .Size | .Date => {
+            let keys: Vec<i64> = []
+            for p in paths {
+                if !go(paths.len()) { return .None }
+                let (size, modified) = measure(p)
+                keys.push(if sort == .Size { size.to_i64() } else { modified })
+            }
+            order.sort_by { a, b => directed(keys[a].cmp(keys[b]), descending) }
+        }
+    }
+    .Some(pick(paths, order))
+}
+
+priv fn directed(o: Ordering, descending: bool) -> Ordering {
+    if descending { o.reverse() } else { o }
+}

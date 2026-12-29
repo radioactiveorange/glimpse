@@ -1,0 +1,68 @@
+namespace glimpse.library
+
+priv fn arranged(sort: Sort, descending: bool) -> str needs { std.sys.Fs } {
+    let paths = arrange(["/b/img10.png", "/c/IMG2.png", "/a/img2.png"], Order { sort, descending }) { _n => true } ?? []
+    std.text.join(paths, " ")
+}
+
+test "image extensions ignore case, and a dotfile has none" {
+    assert is_image("a.JPG")
+    assert is_image("a.b.jpeg")
+    assert is_image("x.gif")
+    assert !is_image("a.webp")
+    assert !is_image(".png")
+    assert !is_image("png")
+}
+
+test "scan walks nested folders and skips other files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/one/two")?
+        std.sys.write_text("/p/a.png", "")?
+        std.sys.write_text("/p/readme.md", "")?
+        std.sys.write_text("/p/one/b.jpg", "")?
+        std.sys.write_text("/p/one/two/c.bmp", "")?
+        let found = scan(["/p", "/missing"]) { _n => true } ?? []
+        found.sort()
+        assert std.text.join(found, " ") == "/p/a.png /p/one/b.jpg /p/one/two/c.bmp"
+    }
+}
+
+test "name order is natural, ignores case and keeps ties in place" {
+    provide { std.sys.MemFs } {
+        assert arranged(.Name, false) == "/c/IMG2.png /a/img2.png /b/img10.png"
+        assert arranged(.Name, true) == "/b/img10.png /c/IMG2.png /a/img2.png"
+        assert arranged(.Path, false) == "/a/img2.png /b/img10.png /c/IMG2.png"
+    }
+}
+
+test "size order reads the files and treats a missing one as empty" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.write_text("/b/img10.png", "12345")?
+        std.sys.write_text("/c/IMG2.png", "12")?
+        assert arranged(.Size, false) == "/a/img2.png /c/IMG2.png /b/img10.png"
+        assert arranged(.Size, true) == "/b/img10.png /c/IMG2.png /a/img2.png"
+    }
+}
+
+test "a scan and a sort stop when they are told to" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/one")?
+        std.sys.write_text("/p/a.png", "")?
+        std.sys.write_text("/p/one/b.png", "")?
+        assert scan(["/p"], { n => n < 1 }).is_none()
+        assert scan(["/p"], { n => n < 2 }).is_some()
+        assert arrange(["/p/a.png"], Order { sort: .Size }, { _n => false }).is_none()
+    }
+}
+
+test "a typed folder becomes a full path" {
+    assert full_path(" ~/Pictures/ ", "/home/me") == .Some("/home/me/Pictures")
+    assert full_path("~", "/home/me") == .Some("/home/me")
+    assert full_path("/a//b/./c/", "") == .Some("/a/b/c")
+    assert full_path("/", "/home/me") == .Some("/")
+    assert full_path("~/Pictures", "").is_none()
+    assert full_path("Pictures", "/home/me").is_none()
+    assert full_path("", "/home/me").is_none()
+}

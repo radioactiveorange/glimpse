@@ -1,0 +1,62 @@
+namespace glimpse.settings
+
+const FILE: str = "/cfg/glimpse/blood.json"
+
+/// Uses the app with the settings in `FILE`, then closes it. Returns how often it wrote the file.
+priv fn visit(move msgs: Vec<glimpse.app.Msg>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let a = glimpse.app.App.new(1)
+    a.apply(read(FILE))
+    let saved = a.settings()
+    let writes: u64 = 0
+    for msg in msgs {
+        a.update(msg.clone())
+        if keep(mut saved, a.settings(), FILE)? { writes += 1 }
+    }
+    writes
+}
+
+priv fn restarted() -> glimpse.app.App needs { std.sys.Fs } {
+    let a = glimpse.app.App.new(1)
+    a.apply(read(FILE))
+    a
+}
+
+test "settings survive a restart" {
+    provide { std.sys.MemFs } {
+        let _ = visit([.ToggleGray, .CycleBackground, .CycleBackground, .ToggleHistory, .OpenFolder, .Timer(.Every(120)), .Start])?
+        let a = restarted()
+        assert a.gray && a.history && a.background == .Adaptive
+        a.update(.OpenFolder)
+        assert a.setup.timer == .Every(120)
+        let _ = visit([.OpenFolder, .Timer(.Custom), .Seconds("45"), .Start])?
+        let b = restarted()
+        b.update(.OpenFolder)
+        assert b.setup.timer == .Custom && b.setup.seconds == "45"
+        let _ = visit([.OpenFolder, .Timer(.Off), .Start])?
+        let c = restarted()
+        c.update(.OpenFolder)
+        assert c.setup.timer == .Off
+    }
+}
+
+test "the file is written only when a value changes" {
+    provide { std.sys.MemFs } {
+        assert visit([.Second, .ZoomIn, .FlipAcross, .Stir])? == 0
+        assert !std.sys.Fs.exists(FILE)?
+        assert visit([.ToggleGray, .Second, .ZoomIn, .ToggleGray])? == 2
+    }
+}
+
+test "a missing or damaged file gives the defaults" {
+    provide { std.sys.MemFs } {
+        assert read(FILE) == Settings {}
+        std.sys.Fs.make_dir_all("/cfg/glimpse")?
+        for text in ["", "{", "[]", "{\"timer_interval\": \"soon\"}"] {
+            std.sys.write_text(FILE, text)?
+            assert read(FILE) == Settings {}
+        }
+        std.sys.write_text(FILE, "{\"bg_mode\": \"Pink\", \"timer_interval\": 2, \"show_history_panel\": true, \"later\": 1}")?
+        let a = restarted()
+        assert a.history && a.background == .Black && a.interval == 0
+    }
+}

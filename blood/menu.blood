@@ -1,0 +1,116 @@
+/// The right-click menu: what it offers, and where it goes.
+namespace glimpse.menu
+
+pub const WIDTH: u64 = 250
+pub const ROW: u64 = 28
+pub const RULE: u64 = 9
+/// Space between the panel's edge and its rows.
+pub const PAD: u64 = 5
+/// Space kept between the panel and the edge of the window.
+const EDGE: u64 = 4
+
+/// Seconds offered for the timer.
+const INTERVALS: [u64; 5] = [30, 60, 120, 300, 600]
+
+@derive(Copy, Eq, Show)
+pub enum Page { Main, Interval, Zoom, Background, Image }
+
+pub enum Item {
+    Entry { label: str, keys: str, chosen: bool, enabled: bool, msg: glimpse.app.Msg }
+    Rule
+}
+
+/// An open menu: the point it was asked for, and the page it shows.
+@derive(Copy, Eq, Show)
+pub struct Menu { pub x: u64, pub y: u64, pub page: Page = .Main }
+
+priv fn entry(label: str, move msg: glimpse.app.Msg, enabled: bool = true, chosen: bool = false) -> Item {
+    .Entry { label: label.clone(), keys: glimpse.keys.hint(msg), chosen, enabled, msg: move msg }
+}
+
+priv fn turn(label: str, m: Menu, page: Page) -> Item { entry(label, .OpenMenu(Menu { x: m.x, y: m.y, page })) }
+
+pub fn items(a: glimpse.app.App, m: Menu) -> Vec<Item> {
+    match m.page {
+        .Main => main_page(a, m)
+        .Interval => interval_page(a, m)
+        .Zoom => [
+            turn("‹ Back", m, .Main),
+            .Rule,
+            entry("Zoom in", .ZoomIn),
+            entry("Zoom out", .ZoomOut),
+            entry("Reset the zoom", .ResetZoom),
+            entry("Reset the position", .ResetPan, a.viewport.tenths > 10),
+        ]
+        .Background => {
+            let out: Vec<Item> = [turn("‹ Back", m, .Main), .Rule]
+            for b in [glimpse.app.Background.Black, glimpse.app.Background.Gray, glimpse.app.Background.Adaptive] {
+                out.push(entry(b.label(), .SetBackground(b), true, a.background == b))
+            }
+            out
+        }
+        .Image => [
+            turn("‹ Back", m, .Main),
+            .Rule,
+            entry("Grayscale", .ToggleGray, true, a.gray),
+            entry("Flip horizontally", .FlipAcross, true, a.flipped_across),
+            entry("Flip vertically", .FlipDown, true, a.flipped_down),
+        ]
+    }
+}
+
+priv fn main_page(a: glimpse.app.App, m: Menu) -> Vec<Item> {
+    let timer = match a.countdown.state {
+        .Off => "Start timer"
+        .Running => "Pause timer"
+        .Paused => "Resume timer"
+    }
+    let any = a.session.current().is_some()
+    [
+        entry("Previous", .Previous, a.session.has_previous()),
+        entry("Next", .Next, any),
+        entry("Random", .Random, any),
+        .Rule,
+        entry(timer, .TogglePause, any),
+        entry("Stop timer", .StopTimer, a.countdown.state != .Off),
+        turn("Timer interval ›", m, .Interval),
+        .Rule,
+        turn("Zoom ›", m, .Zoom),
+        turn("Background ›", m, .Background),
+        entry("Show history", .ToggleHistory, true, a.history),
+        turn("Image ›", m, .Image),
+        .Rule,
+        entry("Open in file explorer", .Reveal, any),
+        entry("Switch collection or folder", .Switch),
+        entry("Keyboard shortcuts", .ShowShortcuts),
+    ]
+}
+
+priv fn interval_page(a: glimpse.app.App, m: Menu) -> Vec<Item> {
+    let out: Vec<Item> = [turn("‹ Back", m, .Main), .Rule]
+    let preset = false
+    for n in INTERVALS {
+        let on = a.countdown.interval == n
+        if on { preset = true }
+        out.push(entry(glimpse.start.interval(n), .SetInterval(n), true, on))
+    }
+    let custom = if preset { "Custom" } else { "Custom: ${glimpse.start.interval(a.countdown.interval)}" }
+    out.push(entry(custom, .AskInterval, true, !preset))
+    out
+}
+
+/// The height of a panel that holds `items`.
+pub fn height(items: [Item]) -> u64 {
+    let h = 2 * PAD
+    for item in items { h += if item is .Rule { RULE } else { ROW } }
+    h
+}
+
+/// The left, top and height of the panel: at the point asked for, moved to stay in `window`, and
+/// shortened when the window is lower than the menu.
+pub fn place(m: Menu, items: [Item], window: glimpse.viewport.Extent) -> (u64, u64, u64) {
+    let h = std.num.min(height(items), std.num.max(window.h, 2 * EDGE + ROW) - 2 * EDGE)
+    let right = std.num.max(window.w, WIDTH + 2 * EDGE) - WIDTH - EDGE
+    let bottom = std.num.max(window.h, h + 2 * EDGE) - h - EDGE
+    (std.num.clamp(m.x, EDGE, right), std.num.clamp(m.y, EDGE, bottom), h)
+}

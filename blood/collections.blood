@@ -1,0 +1,134 @@
+/// Collections on disk: one JSON file each, in the folder and format the Python app uses.
+namespace glimpse.collections
+
+/// A named set of image folders.
+@derive(Eq, Show, std.Json)
+pub struct Collection {
+    pub name: str
+    pub paths: Vec<str>
+    pub created_date: Option<str>
+    pub last_used: Option<str>
+    pub image_count: u64 = 0
+    pub sort_method: str = "random"
+    pub sort_descending: bool = false
+}
+
+/// How the collection is ordered: by `Path` for a sort this version does not know.
+pub fn Collection.order(c: Collection) -> glimpse.library.Order {
+    glimpse.library.Order { sort: glimpse.library.Sort.parse(c.sort_method) ?? .Path, descending: c.sort_descending }
+}
+
+/// Why a collection could not be read or written.
+@derive(Show)
+pub enum Error { Io(std.sys.IoError), Corrupt { path: str }, Exists { name: str } }
+
+/// The error as a sentence for the window.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Io(io) => "${io.path}: ${io.kind.message()}."
+        .Corrupt { path } => "$path is damaged."
+        .Exists { name } => "The name $name is taken. Names that differ only in punctuation count as the same."
+    }
+}
+
+/// Local time as `2026-12-29T13:09:00.123456`, the form Python's `isoformat` writes.
+pub fn timestamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let micros = std.time.Timestamp { ns: now.ns - now.ns % 1000 }
+    let local = std.time.local(micros) ?? std.time.utc(micros)
+    "$local"
+}
+
+/// The folder that holds the collection files: `$XDG_DATA_HOME/glimpse/collections`, or the same
+/// under `~/.local/share`. `None` when there is no home folder.
+pub fn default_dir() -> Option<str> needs { std.sys.Env } {
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    if data.starts_with("/") { return .Some(std.path.join(data, "glimpse/collections")) }
+    let .Some(home) = std.sys.home_dir() else { return .None }
+    .Some(std.path.join(home, ".local/share/glimpse/collections"))
+}
+
+/// The file for a collection called `name`: letters, digits, spaces, `-` and `_` of the name.
+pub fn file_for(dir: str, name: str) -> str {
+    let safe = ""
+    for c in name.chars() {
+        let keep = c == ' ' || c == '-' || c == '_' || std.text.is_alphanumeric(std.text.Char(c))
+        if keep { std.text.push_scalar(mut safe, c) }
+    }
+    std.path.join(dir, "${safe.trim()}.json")
+}
+
+/// Whether `name` has a letter or digit, so that its file has a name too.
+pub fn usable_name(name: str) -> bool {
+    for c in name.chars() { if std.text.is_alphanumeric(std.text.Char(c)) { return true } }
+    false
+}
+
+pub fn exists(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(file_for(dir, name)) ?? false
+}
+
+pub fn read(path: str) -> Collection needs { std.sys.Fs } fails { Error } {
+    try {
+        std.json.decode<Collection>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { path: at, kind } => fail Error.Io(std.sys.IoError { path: at, kind })
+        std.Malformed { .. } => fail Error.Corrupt { path: path.clone() }
+        std.json.Bad { .. } => fail Error.Corrupt { path: path.clone() }
+    }
+}
+
+/// Writes `c` over its file, creating `dir` when it is missing.
+pub fn save(dir: str, c: Collection) needs { std.sys.Fs } fails { Error } {
+    let text = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(c, std.json.PrettyOptions {}, mut text)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(file_for(dir, c.name), std.bytes.Bytes.into_vec(move text))?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io(std.sys.IoError { path, kind })
+    }
+}
+
+/// Saves a new collection. Fails when its name is taken.
+pub fn create(dir: str, c: Collection) needs { std.sys.Fs } fails { Error } {
+    if exists(dir, c.name) { fail Error.Exists { name: c.name.clone() } }
+    save(dir, c)?
+}
+
+/// Whether saving `c` in place of the collection called `old` would overwrite a third one.
+pub fn blocked(dir: str, old: str, name: str) -> bool needs { std.sys.Fs } {
+    file_for(dir, old) != file_for(dir, name) && exists(dir, name)
+}
+
+/// Saves `c` in place of the collection called `old`. The old file goes last, so a failed save
+/// loses nothing.
+pub fn replace(dir: str, old: str, c: Collection) needs { std.sys.Fs } fails { Error } {
+    if blocked(dir, old, c.name) { fail Error.Exists { name: c.name.clone() } }
+    save(dir, c)?
+    if file_for(dir, old) != file_for(dir, c.name) { remove(dir, old)? }
+}
+
+/// Every readable collection in `dir`, most recently used first. Skips files it cannot read.
+pub fn list(dir: str) -> Vec<Collection> needs { std.sys.Fs } {
+    let out: Vec<Collection> = []
+    let entries = std.sys.Fs.list(dir) ?? []
+    for entry in entries {
+        if !entry.name.ends_with(".json") { continue }
+        if (try read(std.path.join(dir, entry.name))) is .Ok(c) { out.push(c.clone()) }
+    }
+    out.sort_by { a, b =>
+        let used = std.text.cmp(b.last_used ?? "", a.last_used ?? "")
+        used.then(std.text.cmp(b.name, a.name))
+    }
+    out
+}
+
+pub fn remove(dir: str, name: str) needs { std.sys.Fs } fails { Error } {
+    let path = file_for(dir, name)
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io(std.sys.IoError { path, kind })
+    }
+}
