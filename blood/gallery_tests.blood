@@ -1,15 +1,17 @@
 /// Plays the loaders by hand, so that answers can come late, twice or in the wrong order.
 namespace glimpse.gallery
 
-/// An image of `bytes` bytes.
-priv fn shot(bytes: u64) -> Result<glimpse.loader.Shot, str> {
-    let dark = glimpse.pixels.Rgb { r: 1, g: 2, b: 3 }
-    .Ok(glimpse.loader.Shot {
-        image: image.Image { w: (bytes / 4).to_u32(), h: 1, pixels: Vec.filled(bytes, 0) }
-        small: image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }
-        plain: dark, gray: dark
-    })
+/// A decoded image of `w` by `h` pixels.
+priv fn photo(w: u64, h: u64) -> Result<glimpse.loader.Shot, str> {
+    let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: Vec.filled(w * h * 4, 9) }
+    let room = glimpse.viewport.Room { stage: glimpse.viewport.Extent { w: 988, h: 688 } }
+    try { .Ok(glimpse.loader.Shot.of(move img, room)?) } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .Err("no image")
+    }
 }
+
+/// An image of `bytes` bytes, too small to need a copy.
+priv fn shot(bytes: u64) -> Result<glimpse.loader.Shot, str> { photo(bytes / 4, 1) }
 
 priv fn session() -> glimpse.app.App {
     let a = glimpse.app.App.new(3)
@@ -20,7 +22,7 @@ priv fn session() -> glimpse.app.App {
 /// The paths `g` asks for now.
 priv fn wanted(mut g: Gallery, mut a: glimpse.app.App) -> str {
     let out: Vec<str> = []
-    for ask in g.asks(mut a) { if ask is .Decode { path } { out.push(path.clone()) } }
+    for ask in g.asks(mut a) { if ask is .Decode { path, .. } { out.push(path.clone()) } }
     std.text.join(out, ",")
 }
 
@@ -155,4 +157,57 @@ test "thumbnails come last, one at a time, and only for the panel" {
     a.thumbs.put("a", .None)
     g.sketched()
     assert g.busy()
+}
+
+test "a loader is told the zoom, the room and the scale of the window" {
+    let a = session()
+    a.scale = 2.0
+    a.update(.ZoomIn)
+    let g = Gallery.new(LIMIT)
+    let rooms: Vec<glimpse.viewport.Room> = []
+    for ask in g.asks(mut a) { if ask is .Decode { room, .. } { rooms.push(room) } }
+    assert rooms.len() == 1 && rooms[0] == a.room()
+    assert rooms[0].scale == 2.0 && rooms[0].viewport.tenths == 11 && rooms[0].stage == a.stage()
+}
+
+/// Width of the image to draw for `path`, zero when it is not here.
+priv fn drawn(g: Gallery, path: str) -> u32 { if g.shot(path) is .Some(s) { s.shown().w } else { 0 } }
+
+test "another window size or zoom fits the photo on screen again" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", photo(3000, 1000))
+    assert g.show(mut a) && drawn(g, "a") == 1024
+    a.window = glimpse.viewport.Extent { w: 1900, h: 1000 }
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 2048
+    // Zoomed in past the largest copy, the photo itself is drawn.
+    for _i in 0..30 { a.update(.ZoomIn) }
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 3000
+    a.update(.ResetZoom)
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 2048
+    g.fit("gone", .Natural)
+}
+
+test "copies count toward the limit, and the photo on screen stays" {
+    let a = session()
+    // Two photos of 8 million bytes with copies of 2 million, but no room for a larger copy.
+    let g = Gallery.new(21_000_000)
+    g.keep(a, "a", photo(2000, 1000))
+    g.keep(a, "b", photo(2000, 1000))
+    assert g.bytes() == 2 * (8_000_000 + 1024 * 512 * 4)
+    a.update(.Next)
+    assert g.show(mut a) && a.picture == "b" && g.shot("a").is_some()
+    g.fit("b", .Edge(1900))
+    assert drawn(g, "b") == 1900 && g.shot("a").is_none() && g.bytes() <= 21_000_000
+}
+
+test "fitting keeps what is known about a damaged file" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", .Err("the file is damaged"))
+    g.fit("a", .Edge(1024))
+    for ask in g.asks(mut a) { assert !(ask is .Decode { path, .. } && path == "a") }
 }

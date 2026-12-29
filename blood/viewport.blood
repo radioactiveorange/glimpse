@@ -57,6 +57,22 @@ pub fn Viewport.pan(mut v: Viewport, dx: i64, dy: i64, image: Extent, window: Ex
     v.pan_y = std.num.clamp(v.pan_y + dy, -limit_y, limit_y)
 }
 
+/// How a photo is drawn: the zoom, the room for it in points, and the screen's pixels per point.
+@derive(Copy, Eq, Show)
+pub struct Room {
+    pub viewport: Viewport = Viewport {}
+    pub stage: Extent
+    pub scale: f32 = 1.0
+}
+
+/// The size tier of `photo` that looks sharp in this room.
+pub fn Room.tier(r: Room, photo: Extent) -> image.Lod {
+    let shown = r.viewport.shown(photo, r.stage)
+    let need_w = (shown.w.to_f32() * r.scale).to_u32()
+    let need_h = (shown.h.to_f32() * r.scale).to_u32()
+    image.lod_for(photo.w.to_u32(), photo.h.to_u32(), need_w, need_h)
+}
+
 priv fn overhang(shown: u64, window: u64) -> i64 {
     std.num.max(std.i64.div_floor(shown.to_i64() - window.to_i64(), 2) + PAN_SLACK, 0)
 }

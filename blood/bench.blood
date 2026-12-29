@@ -1,5 +1,8 @@
 /// Times what the user waits for, with the photos of a folder:
 /// `blood run --release glimpse.bench.main -- FOLDER`. Prints the median of each step.
+///
+/// The photo steps run the app's own code from the key press to the drawn frame, in a window that
+/// is not on screen.
 namespace glimpse.bench
 
 /// Runs of each way to open the folder, after one that does not count.
@@ -7,16 +10,21 @@ const OPENS: u64 = 5
 /// How many photos to show, spread evenly over the folder.
 const PHOTOS: u64 = 18
 
-pub fn main() -> u8 fails { std.sys.IoError, image.Error } {
-    provide { std.sys.Host } {
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
         if args.len() != 1 || !glimpse.library.leads_to_dir(args[0]) {
             std.sys.Stdio.eprintln("usage: glimpse.bench.main FOLDER")
             return 1
         }
         let paths = open(args[0])?
-        show(paths)?
-        0
+        let count = std.num.min(paths.len(), PHOTOS)
+        let shown = [paths[i * paths.len() / count].clone() for i in 0..count if readable(paths[i * paths.len() / count])]
+        if shown.len() < 2 {
+            std.sys.Stdio.eprintln("Too few photos to time showing them.")
+            return 0
+        }
+        show(move shown)?
     }
 }
 
@@ -57,49 +65,101 @@ priv fn open(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys
     paths
 }
 
-/// The pixels `upload` in `main.blood` sends to the GPU for `img`, made in the same steps.
-priv fn stage(a: glimpse.app.App, img: image.Image, gray: bool, across: bool) -> image.Image fails { image.Error } {
-    let shown = a.viewport.shown(glimpse.viewport.Extent { w: img.w.to_u64(), h: img.h.to_u64() }, a.stage())
-    let out = glimpse.pixels.scaled(img, image.lod_for(img.w, img.h, shown.w.to_u32(), shown.h.to_u32()))?
-    if gray { glimpse.pixels.grayscale(mut out) }
-    if across { glimpse.pixels.flip_across(mut out) }
-    out
+/// Whether the photo at `path` can be shown. Also puts it in the system's file cache, so that the
+/// disk does not count.
+priv fn readable(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    answer(.Sketch { path: path.clone() }) is .Some(.Sketched { small: .Some(_), .. })
 }
 
-/// Shows some of the photos in `paths` one after the other, and changes each one. Skips those that
-/// cannot be shown.
-priv fn show(paths: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
-    let a = glimpse.app.App.new(1)
-    let fresh: Vec<u64> = []
+/// The app's window with everything behind it.
+priv struct Desk {
+    a: glimpse.app.App
+    g: glimpse.gallery.Gallery
+    look: glimpse.Look
+    r: ui.app.Runner<ui.app.Main, glimpse.app.Msg>
+}
+
+priv fn shell(_a: glimpse.app.App, mut sh: ui.app.Shell<ui.app.Main, glimpse.app.Msg>) {
+    sh.window(ui.app.MAIN, "Glimpse", 1000.0, 700.0)
+}
+
+/// Reads what the app wants next, as a loader does.
+priv fn load(mut d: Desk) needs { std.sys.Fs, std.sys.Clock } {
+    for ask in d.g.asks(mut d.a) {
+        let .Some(got) = answer(ask.clone()) else { continue }
+        glimpse.jobs.take(mut d.a, mut d.g, move got, "")
+    }
+}
+
+/// Runs the window loop once. It would wait for input after drawing, which never comes here.
+priv fn turn(mut d: Desk) needs { ui.WindowHost } {
+    d.r.wake_now()
+    let _ = d.r.next(mut d.a, shell, glimpse.view.draw, glimpse.view.on)
+}
+
+/// Puts the current state on screen and returns when the frame is drawn.
+priv fn frame(mut d: Desk) needs { ui.WindowHost } {
+    let _ = d.g.show(mut d.a)
+    let _ = d.r.with_window(ui.app.MAIN) { mut sh => let _ = glimpse.upload(mut d.a, mut d.g, mut d.look, mut sh) }
+    d.r.invalidate(ui.app.MAIN)
+    turn(mut d)
+}
+
+/// Sends `msg` and returns the time until the frame that shows its effect is drawn.
+priv fn press(mut d: Desk, move msg: glimpse.app.Msg) -> u64 needs { ui.WindowHost } {
+    let start = std.perf.now_ns()
+    d.a.update(move msg)
+    frame(mut d)
+    std.perf.now_ns() - start
+}
+
+/// Shows `paths` one after the other, and goes back and changes each one.
+priv fn show(move paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let count = paths.len()
+    let d = Desk {
+        a: glimpse.app.App.new(1)
+        g: glimpse.gallery.Gallery.new(glimpse.gallery.LIMIT)
+        look: glimpse.Look {}
+        r: ui.app.Runner.open_headless(.Scale1x)
+    }
+    defer d.r.close()
+    turn(mut d)
+    if !d.r.is_open(ui.app.MAIN) {
+        std.sys.Stdio.eprintln("Cannot open a window to time showing photos.")
+        return 2
+    }
+    d.a.begin("bench", move paths, false)
+    load(mut d)
+    frame(mut d)
+    let still: Vec<u64> = []
     let ready: Vec<u64> = []
+    let back: Vec<u64> = []
     let gray: Vec<u64> = []
     let flip: Vec<u64> = []
-    let count = std.num.min(paths.len(), PHOTOS)
-    for i in 0..count {
-        let path = paths[i * paths.len() / count].clone()
-        // Fills the file cache, so that the disk does not count.
-        let _ = answer(.Decode { path: path.clone() })
-        let t0 = std.perf.now_ns()
-        let got = answer(.Decode { path: move path })
-        let .Some(.Decoded { shot: .Ok(shot), .. }) = move got else { continue }
-        let kept = stage(a, shot.image, false, false)?.pixels.len()
-        let t1 = std.perf.now_ns()
-        kept += stage(a, shot.image, false, false)?.pixels.len()
-        let t2 = std.perf.now_ns()
-        kept += stage(a, shot.image, true, false)?.pixels.len()
-        let t3 = std.perf.now_ns()
-        kept += stage(a, shot.image, false, true)?.pixels.len()
-        let t4 = std.perf.now_ns()
-        let _ = kept.black_box()
-        fresh.push(t1 - t0)
-        ready.push(t2 - t1)
-        gray.push(t3 - t2)
-        flip.push(t4 - t3)
+    let fresh: Vec<u64> = []
+    for _i in 1..count {
+        load(mut d)
+        ready.push(press(mut d, .Next))
+        still.push(press(mut d, .Stir))
+        gray.push(press(mut d, .ToggleGray))
+        let _ = press(mut d, .ToggleGray)
+        flip.push(press(mut d, .FlipAcross))
+        let _ = press(mut d, .FlipAcross)
+        back.push(press(mut d, .Previous))
+        // The same photo again, but nothing is read ahead this time.
+        d.g.forget()
+        let start = std.perf.now_ns()
+        d.a.update(.Next)
+        load(mut d)
+        frame(mut d)
+        fresh.push(std.perf.now_ns() - start)
     }
-    if fresh.is_empty() { return }
-    std.sys.Stdio.write_out("${fresh.len()} photos\n")?
+    std.sys.Stdio.write_out("$count photos, times include drawing the window\n")?
     tell("next photo, pressed right away", move fresh)?
-    tell("next photo after a pause, or back", move ready)?
+    tell("next photo after a pause", move ready)?
+    tell("back to the previous photo", move back)?
     tell("grayscale on", move gray)?
     tell("flip", move flip)?
+    tell("only drawing the window", move still)?
+    0
 }

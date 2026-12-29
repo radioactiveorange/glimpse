@@ -1,5 +1,7 @@
 namespace glimpse.loader
 
+const ROOM: glimpse.viewport.Room = glimpse.viewport.Room { stage: glimpse.viewport.Extent { w: 988, h: 688 } }
+
 /// A two by one bitmap: red, then blue.
 priv fn bitmap() -> Vec<u8> {
     let img = image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }
@@ -26,7 +28,7 @@ test "images decode, and files that are not images say why" {
         std.sys.Fs.make_dir_all("/p")?
         std.sys.Fs.write("/p/a.bmp", bitmap())?
         std.sys.write_text("/p/b.png", "not a picture")?
-        let out = ask([.Decode { path: "/p/a.bmp" }, .Decode { path: "/p/b.png" }, .Decode { path: "/p/c.png" }], 0)
+        let out = ask([.Decode { path: "/p/a.bmp", room: ROOM }, .Decode { path: "/p/b.png", room: ROOM }, .Decode { path: "/p/c.png", room: ROOM }], 0)
         assert out.len() == 3
         assert out[0] is .Decoded { path, shot } && path == "/p/a.bmp" && shot is .Ok(s) && s.image.w == 2
         assert out[1] is .Decoded { shot: bad, .. } && bad.is_err()
@@ -63,7 +65,7 @@ test "two loaders on real threads answer everything and stop" {
             let first = fork { serve(asks, answers, live) }
             let second = fork { serve(asks, answers, live) }
             let _ = asks.send(.Scan { ticket: 1, roots: ["/p"], order: glimpse.library.Order { sort: .Name } })
-            for i in 0..40 { let _ = asks.send(.Decode { path: "/p/$i.bmp" }) }
+            for i in 0..40 { let _ = asks.send(.Decode { path: "/p/$i.bmp", room: ROOM }) }
             asks.close()
             std.tasks.Task.join_ok(move first)
             std.tasks.Task.join_ok(move second)
@@ -80,4 +82,54 @@ test "a thumbnail keeps the shape of the image" {
     let img = image.Image { w: 600, h: 200, pixels: Vec.filled(600 * 200 * 4, 9) }
     let small = shrink(img)?
     assert small.w == 128 && (small.h == 42 || small.h == 43) && small.pixels.len() == small.w.to_u64() * small.h.to_u64() * 4
+}
+
+/// A photo of `w` by `h` with a different color in each column.
+priv fn stripes(w: u64, h: u64) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for _y in 0..h { for x in 0..w { pixels.push_bytes([(x % 256).to_u8(), (x / 8 % 256).to_u8(), 40, 255]) } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+/// The one photo that a loader reads from `img` for `room`.
+priv fn loaded(img: image.Image, room: glimpse.viewport.Room) -> Shot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, image.Error, std.NotFound } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.write("/p/a.bmp", image.bmp_encode(img)?)?
+    let out = ask([.Decode { path: "/p/a.bmp", room }], 0)
+    let last = out.pop()?
+    if move last is .Decoded { shot: .Ok(shot), .. } { return shot }
+    fail std.NotFound {}
+}
+
+test "a large photo comes with a copy at the size the window needs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let img = stripes(1500, 1000)
+        let shot = loaded(img, ROOM)?
+        assert shot.image.w == 1500 && shot.shown().w == 1024 && shot.shown().h == 683
+        assert shot.shown().pixels == glimpse.pixels.scaled(img, .Edge(1024))?.pixels
+        assert shot.small.w == 128 && shot.bytes() == img.pixels.len() + 1024 * 683 * 4
+        // A screen with twice the pixels needs more than the photo has.
+        let sharp = loaded(img, glimpse.viewport.Room { stage: ROOM.stage, scale: 2.0 })?
+        assert sharp.shown().w == 1500 && sharp.bytes() == img.pixels.len()
+    }
+}
+
+test "a photo smaller than the window needs no copy" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let img = stripes(300, 200)
+        let shot = loaded(img, ROOM)?
+        assert shot.shown().w == 300 && shot.bytes() == img.pixels.len() && shot.small.w == 128
+    }
+}
+
+test "fitting again replaces the copy, and the photo itself stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let img = stripes(1500, 1000)
+        let shot = loaded(img, ROOM)?
+        shot.fit(.Edge(512))
+        assert shot.shown().w == 512 && shot.bytes() == img.pixels.len() + 512 * 341 * 4
+        shot.fit(.Natural)
+        assert shot.shown().w == 1500 && shot.bytes() == img.pixels.len()
+        assert shot.image.pixels == img.pixels
+    }
 }

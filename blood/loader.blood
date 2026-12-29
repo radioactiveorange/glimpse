@@ -7,7 +7,8 @@ const REPORT_NS: u64 = 50_000_000
 /// Work for a loader. A scan goes on only while its `ticket` is the live one.
 pub enum Ask {
     Scan { ticket: u64, roots: Vec<str>, order: glimpse.library.Order }
-    Decode { path: str }
+    /// Reads an image and readies it for `room`.
+    Decode { path: str, room: glimpse.viewport.Room }
     /// Makes only the thumbnail.
     Sketch { path: str }
 }
@@ -15,9 +16,39 @@ pub enum Ask {
 /// A decoded image, its thumbnail, and the background that suits it in color and in gray.
 pub struct Shot {
     pub image: image.Image
+    /// The size tier that `shown` returns.
+    priv tier: image.Lod
+    /// The image at that tier, or `None` when that is its own size.
+    priv fitted: Option<image.Image>
     pub small: image.Image
     pub plain: glimpse.pixels.Rgb
     pub gray: glimpse.pixels.Rgb
+}
+
+/// A decoded image, readied for `room`.
+pub fn Shot.of(move img: image.Image, room: glimpse.viewport.Room) -> Shot fails { image.Error } {
+    let tier = room.tier(glimpse.viewport.Extent { w: img.w.to_u64(), h: img.h.to_u64() })
+    let fitted: Option<image.Image> = if tier == .Natural { .None } else { .Some(glimpse.pixels.scaled(img, tier)?) }
+    let small = if fitted is .Some(copy) { shrink(copy)? } else { shrink(img)? }
+    let plain = glimpse.pixels.backdrop(img, false)
+    let gray = glimpse.pixels.backdrop(img, true)
+    Shot { image: move img, tier, fitted: move fitted, small, plain, gray }
+}
+
+/// The image to draw. It is much smaller than a large photo, so changing it is quick.
+pub fn Shot.shown(s: Shot) -> view image.Image from { s } {
+    if s.fitted is .Some(img) { img } else { s.image }
+}
+
+/// Makes `shown` return the image at `tier`. An image that cannot be scaled stays as it is.
+pub fn Shot.fit(mut s: Shot, tier: image.Lod) {
+    if s.tier == tier { return }
+    s.tier = tier
+    s.fitted = if tier == .Natural { .None } else { (try glimpse.pixels.scaled(s.image, tier)).ok() }
+}
+
+pub fn Shot.bytes(s: Shot) -> u64 {
+    s.image.pixels.len() + if s.fitted is .Some(img) { img.pixels.len() } else { 0 }
 }
 
 pub enum Answer {
@@ -39,8 +70,8 @@ pub fn serve(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, liv
                 let images = scan(ticket, roots, order, answers, live)
                 let _ = answers.send(.Scanned { ticket, images: move images })
             }
-            .Decode { path } => {
-                let shot = decode(path)
+            .Decode { path, room } => {
+                let shot = decode(path, room)
                 let _ = answers.send(.Decoded { path: move path, shot: move shot })
             }
             .Sketch { path } => {
@@ -67,13 +98,9 @@ priv fn go_on(ticket: u64, count: u64, mut told: u64, answers: std.sync.Channel<
     live.load(.Acquire) == ticket
 }
 
-priv fn decode(path: str) -> Result<Shot, str> needs { std.sys.Fs } {
+priv fn decode(path: str, room: glimpse.viewport.Room) -> Result<Shot, str> needs { std.sys.Fs } {
     try {
-        let img = read(path)?
-        let small = shrink(img)?
-        let plain = glimpse.pixels.backdrop(img, false)
-        let gray = glimpse.pixels.backdrop(img, true)
-        .Ok(Shot { image: move img, small, plain, gray })
+        .Ok(Shot.of(read(path)?, room)?)
     } catch {
         std.sys.IoError { kind, .. } => .Err(kind.message())
         image.Error.Malformed => .Err("the file is damaged")

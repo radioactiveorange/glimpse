@@ -6,12 +6,12 @@ const TITLE: str = "Glimpse"
 
 /// What the texture on the GPU shows.
 @derive(Eq)
-struct Look {
-    picture: str = ""
-    across: bool = false
-    down: bool = false
-    gray: bool = false
-    lod: image.Lod = .Natural
+pub struct Look {
+    pub picture: str = ""
+    pub across: bool = false
+    pub down: bool = false
+    pub gray: bool = false
+    pub tier: image.Lod = .Natural
 }
 
 pub fn main() -> u8 {
@@ -115,7 +115,7 @@ priv fn run(mut a: glimpse.app.App, at: glimpse.jobs.Places, still: bool) -> u8 
                 if a.busy != g.busy() { a.busy = g.busy(); changed = true }
                 let _ = r.with_window(ui.app.MAIN) { mut sh =>
                     if draw_icons(mut a, mut sh) { changed = true }
-                    if upload(mut a, g, mut look, mut sh, info.scale) { changed = true }
+                    if upload(mut a, mut g, mut look, mut sh) { changed = true }
                     if a.history && a.screen == .Viewer && place_thumbs(mut a, mut sh) { changed = true }
                 }
                 if changed { r.invalidate(ui.app.MAIN) }
@@ -141,23 +141,23 @@ priv fn remember(a: glimpse.app.App, mut saved: glimpse.settings.Settings, path:
 
 /// Puts the image on the GPU when it, its changes or the size the window needs are new. Returns
 /// whether it did.
-priv fn upload(mut a: glimpse.app.App, g: glimpse.gallery.Gallery, mut look: Look, mut sh: ui.Window, scale: f32) -> bool needs { ui.WindowHost } {
+pub fn upload(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, mut look: Look, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
     if a.extent.w == 0 { return false }
-    let shown = a.viewport.shown(a.extent, a.stage())
-    let need_w = (shown.w.to_f32() * scale).to_u32()
-    let need_h = (shown.h.to_f32() * scale).to_u32()
-    let lod = image.lod_for(a.extent.w.to_u32(), a.extent.h.to_u32(), need_w, need_h)
-    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, lod }
+    let tier = a.room().tier(a.extent)
+    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier }
     if want == look { return false }
+    g.fit(a.picture, tier)
     let .Some(shot) = g.shot(a.picture) else { return false }
-    // Scaling first leaves fewer pixels to change.
-    let img = glimpse.pixels.scaled(shot.image, lod) catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => shot.image.clone()
+    let img = shot.shown()
+    if a.gray || a.flipped_across || a.flipped_down {
+        let changed = img.to_owned()
+        if a.gray { glimpse.pixels.grayscale(mut changed) }
+        if a.flipped_across { glimpse.pixels.flip_across(mut changed) }
+        if a.flipped_down { glimpse.pixels.flip_down(mut changed) }
+        a.texture = sh.replace_image(a.texture, changed.pixels, img.w.to_u64(), img.h.to_u64())
+    } else {
+        a.texture = sh.replace_image(a.texture, img.pixels, img.w.to_u64(), img.h.to_u64())
     }
-    if a.gray { glimpse.pixels.grayscale(mut img) }
-    if a.flipped_across { glimpse.pixels.flip_across(mut img) }
-    if a.flipped_down { glimpse.pixels.flip_down(mut img) }
-    a.texture = sh.replace_image(a.texture, img.pixels, img.w.to_u64(), img.h.to_u64())
     look = move want
     true
 }

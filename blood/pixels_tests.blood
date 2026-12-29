@@ -29,6 +29,26 @@ test "flips move whole pixels and undo themselves" {
     assert img.pixels == sample().pixels
 }
 
+test "flips of an even and an odd size match a slow flip" {
+    let sizes: [(u64, u64); 4] = [(4, 4), (5, 3), (1, 2), (2, 1)]
+    for (w, h) in sizes {
+        let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: [(i * 7 % 256).to_u8() for i in 0..w * h * 4] }
+        let across = img.clone()
+        flip_across(mut across)
+        let down = img.clone()
+        flip_down(mut down)
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4u64 {
+                    let from = img.pixels[(y * w + x) * 4 + c]
+                    assert across.pixels[(y * w + w - 1 - x) * 4 + c] == from
+                    assert down.pixels[((h - 1 - y) * w + x) * 4 + c] == from
+                }
+            }
+        }
+    }
+}
+
 test "halving averages blocks and drops an odd edge" {
     let half = halve(sample())
     assert half.w == 1 && half.h == 1

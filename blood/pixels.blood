@@ -22,23 +22,35 @@ pub fn grayscale(mut img: image.Image) {
 
 /// Mirrors `img` left to right.
 pub fn flip_across(mut img: image.Image) {
-    let w = img.w.to_u64()
+    let row = img.w.to_u64() * 4
     for y in 0..img.h.to_u64() {
-        for x in 0..w / 2 { swap_pixels(mut img.pixels, y * w + x, y * w + w - 1 - x) }
+        let left = y * row
+        let right = left + row
+        while left + 8 <= right {
+            right -= 4
+            swap_pixels(mut img.pixels, left, right)
+            left += 4
+        }
     }
 }
 
 /// Mirrors `img` top to bottom.
 pub fn flip_down(mut img: image.Image) {
-    let w = img.w.to_u64()
+    let row = img.w.to_u64() * 4
     let h = img.h.to_u64()
     for y in 0..h / 2 {
-        for x in 0..w { swap_pixels(mut img.pixels, y * w + x, (h - 1 - y) * w + x) }
+        let top = y * row
+        let bottom = (h - 1 - y) * row
+        for x in 0..img.w.to_u64() { swap_pixels(mut img.pixels, top + x * 4, bottom + x * 4) }
     }
 }
 
+/// Swaps the pixels that start at bytes `a` and `b`.
+@inline
 priv fn swap_pixels(mut px: [u8], a: u64, b: u64) {
-    for c in 0..4u64 { px.swap(a * 4 + c, b * 4 + c) }
+    let kept = std.bytes.load_u32_le(px, a)
+    std.bytes.store_u32_le_slice(mut px, a, std.bytes.load_u32_le(px, b))
+    std.bytes.store_u32_le_slice(mut px, b, kept)
 }
 
 /// Averages each 2x2 block, dropping an odd last row or column.

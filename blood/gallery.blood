@@ -28,7 +28,7 @@ pub struct Gallery {
 /// An empty gallery that keeps up to `limit` bytes of images.
 pub fn Gallery.new(limit: u64) -> Gallery { Gallery { limit } }
 
-priv fn Entry.bytes(e: Entry) -> u64 { if e.shot is .Ok(shot) { shot.image.pixels.len() } else { 0 } }
+priv fn Entry.bytes(e: Entry) -> u64 { if e.shot is .Ok(shot) { shot.bytes() } else { 0 } }
 
 priv fn Gallery.index(g: Gallery, path: str) -> Option<u64> {
     for i in 0..g.entries.len() { if g.entries[i].path == path { return .Some(i) } }
@@ -62,12 +62,12 @@ pub fn Gallery.asks(mut g: Gallery, mut a: glimpse.app.App) -> Vec<glimpse.loade
     let current = if a.session.current() is .Some(p) { p.to_owned() } else { return out }
     if g.index(current).is_none() {
         let taken = g.flying.len() + if g.sketching.is_empty() { 0 } else { 1 }
-        if !g.flying.contains(current) && taken < LOADERS { g.send(current, mut out) }
+        if !g.flying.contains(current) && taken < LOADERS { g.send(current, a.room(), mut out) }
         return out
     }
     if !g.flying.is_empty() { return out }
     if a.session.upcoming(mut a.rng) is .Some(next) && next != g.too_big && g.index(next).is_none() {
-        g.send(next, mut out)
+        g.send(next, a.room(), mut out)
         return out
     }
     if !a.history || !g.sketching.is_empty() { return out }
@@ -84,9 +84,9 @@ pub fn Gallery.asks(mut g: Gallery, mut a: glimpse.app.App) -> Vec<glimpse.loade
 /// Notes that a thumbnail was answered.
 pub fn Gallery.sketched(mut g: Gallery) { g.sketching = "" }
 
-priv fn Gallery.send(mut g: Gallery, path: str, mut out: Vec<glimpse.loader.Ask>) {
+priv fn Gallery.send(mut g: Gallery, path: str, room: glimpse.viewport.Room, mut out: Vec<glimpse.loader.Ask>) {
     g.flying.push(path.clone())
-    out.push(.Decode { path: path.clone() })
+    out.push(.Decode { path: path.clone(), room })
 }
 
 /// Drops every image, so that a new session reads the files as they are now.
@@ -104,11 +104,31 @@ pub fn Gallery.keep(mut g: Gallery, a: glimpse.app.App, path: str, move shot: Re
     g.flying = [p.clone() for p in g.flying if p != path]
     if g.index(path).is_some() { return }
     g.entries.push(Entry { path: path.clone(), shot: move shot })
-    let current = if a.session.current() is .Some(p) { p.to_owned() } else { "" }
+    g.trim(if a.session.current() is .Some(p) { p.to_owned() } else { "" }, path)
+}
+
+/// Drops the images shown longest ago to stay under the limit, but not `current`. When that is
+/// `added`, which was just put in, it is too big to read ahead.
+priv fn Gallery.trim(mut g: Gallery, current: str, added: str) {
     let i: u64 = 0
     while g.bytes() > g.limit && i < g.entries.len() {
         if g.entries[i].path == current { i += 1; continue }
-        if g.entries.try_remove(i) is .Some(gone) && gone.path == path { g.too_big = path.clone() }
+        if g.entries.try_remove(i) is .Some(gone) && gone.path == added { g.too_big = added.clone() }
+    }
+}
+
+/// Readies the image on screen for `tier`. The loader did that, unless the zoom or the window
+/// changed since.
+pub fn Gallery.fit(mut g: Gallery, current: str, tier: image.Lod) {
+    if g.shot(current).is_none() { return }
+    let .Some(i) = g.index(current) else { return }
+    let .Some(e) = g.entries.try_remove(i) else { return }
+    let shot = move e.shot
+    if move shot is .Ok(ready) {
+        ready.fit(tier)
+        // The image on screen is the one shown last.
+        g.entries.push(Entry { path: current.clone(), shot: .Ok(move ready) })
+        g.trim(current, "")
     }
 }
 

@@ -268,6 +268,11 @@ pub fn App.stage(a: App) -> glimpse.viewport.Extent {
     }
 }
 
+/// How the window draws a photo now.
+pub fn App.room(a: App) -> glimpse.viewport.Room {
+    glimpse.viewport.Room { viewport: a.viewport, stage: a.stage(), scale: a.scale }
+}
+
 priv fn App.space(a: App) -> glimpse.strip.Space {
     glimpse.strip.Space { rows: a.session.trail().len(), height: std.num.max(a.window.h, 2 * MARGIN) - 2 * MARGIN }
 }
