@@ -157,7 +157,8 @@ pub fn take(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, move answer:
     match move answer {
         .Found { ticket, count } => if a.scan is .Some(scan) && scan.ticket == ticket { a.found = count }
         .Decoded { path, shot } => {
-            a.thumbs.put(path, if shot is .Ok(s) { .Some(s.small.clone()) } else { .None })
+            // The whole of an image that was here at half size changes nothing in the panel.
+            if g.shot(path).is_none() { a.thumbs.put(path, if shot is .Ok(s) { .Some(s.small.clone()) } else { .None }) }
             g.keep(a, path, move shot)
         }
         .Sketched { path, small } => {

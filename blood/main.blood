@@ -12,6 +12,8 @@ pub struct Look {
     pub down: bool = false
     pub gray: bool = false
     pub tier: image.Lod = .Natural
+    /// Whether the image had all the pixels that the tier needs.
+    pub sharp: bool = true
 }
 
 pub fn main() -> u8 {
@@ -144,7 +146,8 @@ priv fn remember(a: glimpse.app.App, mut saved: glimpse.settings.Settings, path:
 pub fn upload(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, mut look: Look, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
     if a.extent.w == 0 { return false }
     let tier = a.room().tier(a.extent)
-    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier }
+    let sharp = if g.shot(a.picture) is .Some(s) { s.sharp(tier) } else { return false }
+    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier, sharp }
     if want == look { return false }
     g.fit(a.picture, tier)
     let .Some(shot) = g.shot(a.picture) else { return false }

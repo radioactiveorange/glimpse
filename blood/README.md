@@ -55,7 +55,7 @@ settings file, and neither app reads the other's.
 | `icons` | the button icons |
 | `view`, `start` | what the window shows during a session, and before one |
 | `jobs` | saving, deleting and opening, as `app` asks for it |
-| `loader` | scanning and decoding on two worker threads |
+| `loader` | scanning and decoding on two worker threads, large JPEGs at half size when that is enough |
 | `gallery`, `thumbs` | which images and thumbnails to read, keep and drop |
 | `main` | arguments, the window loop, textures |
 | `bench` | times what the user waits for, see `../bench` |

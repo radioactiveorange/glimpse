@@ -133,3 +133,75 @@ test "fitting again replaces the copy, and the photo itself stays" {
         assert shot.image.pixels == img.pixels
     }
 }
+
+/// `room` zoomed in to `tenths`.
+priv fn zoomed(tenths: u64) -> glimpse.viewport.Room {
+    glimpse.viewport.Room { viewport: glimpse.viewport.Viewport { tenths }, stage: ROOM.stage }
+}
+
+/// What a loader makes of the file `bytes` for `room`.
+priv fn read(bytes: Vec<u8>, room: glimpse.viewport.Room) -> Result<Shot, str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.NotFound } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.write("/p/a.jpg", bytes)?
+    let out = ask([.Decode { path: "/p/a.jpg", room }], 0)
+    let last = out.pop()?
+    if move last is .Decoded { shot, .. } { return move shot }
+    fail std.NotFound {}
+}
+
+/// The same, for a file that can be shown.
+priv fn good(bytes: Vec<u8>, room: glimpse.viewport.Room) -> Shot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.NotFound } {
+    let .Ok(shot) = read(bytes, room)? else { fail std.NotFound {} }
+    move shot
+}
+
+test "a large JPEG is read at half size, and knows its whole size" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let file = image.jpeg_encode(stripes(3001, 2000), 90)?
+        let shot = good(file, ROOM)?
+        assert shot.image.w == 1501 && shot.image.h == 1000 && shot.size == glimpse.viewport.Extent { w: 3001, h: 2000 }
+        assert shot.shown().w == 1024 && shot.small.w == 128
+        assert shot.sharp(.Edge(1024)) && !shot.sharp(.Edge(2048)) && !shot.sharp(.Natural)
+    }
+}
+
+test "a JPEG is read whole when half is not enough" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let file = image.jpeg_encode(stripes(3000, 2000), 90)?
+        let whole = image.decode(file, CAPS)?
+        let near = good(file, zoomed(100))?
+        assert near.sharp(.Natural) && near.shown().pixels == whole.pixels
+        // Half of 2047 pixels rounds up to just enough, and half of 2046 is one too few.
+        let enough = good(image.jpeg_encode(stripes(2047, 10), 90)?, ROOM)?
+        assert enough.image.w == 1024 && enough.shown().w == 1024
+        let short = good(image.jpeg_encode(stripes(2046, 10), 90)?, ROOM)?
+        assert short.image.w == 2046 && short.shown().w == 1024
+    }
+}
+
+test "a damaged JPEG gives the same answer as a whole reading" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let file = image.jpeg_encode(stripes(3000, 2000), 90)?
+        for kept in [1u64, 20, 300, 700, file.len() / 2, file.len() - 2] {
+            let cut = file.slice(0, kept)
+            assert read(cut, ROOM)?.is_ok() == (try image.decode(cut, CAPS)).is_ok()
+        }
+    }
+}
+
+test "the whole image replaces the half, but only of the same photo" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let file = image.jpeg_encode(stripes(3000, 2000), 90)?
+        let half = good(file, ROOM)?
+        let shot = half.clone()
+        shot.sharpen(read(file, zoomed(100))?)
+        assert shot.shown().w == 3000 && shot.sharp(.Natural) && shot.bytes() == 3000 * 2000 * 4
+        // The colors behind the image stay, so that zooming does not change them.
+        assert shot.plain == half.plain && shot.gray == half.gray
+        for other in [read(image.jpeg_encode(stripes(2000, 3000), 90)?, zoomed(100))?, .Err("gone"), read(file, ROOM)?] {
+            let kept = half.clone()
+            kept.sharpen(other.clone())
+            assert kept.image.w == 1500 && kept.shown().w == 1024 && kept.sharp(.Natural)
+        }
+    }
+}

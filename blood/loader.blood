@@ -3,6 +3,7 @@ namespace glimpse.loader
 
 /// Time between two reports of a scan.
 const REPORT_NS: u64 = 50_000_000
+const CAPS: image.Caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
 
 /// Work for a loader. A scan goes on only while its `ticket` is the live one.
 pub enum Ask {
@@ -15,7 +16,12 @@ pub enum Ask {
 
 /// A decoded image, its thumbnail, and the background that suits it in color and in gray.
 pub struct Shot {
+    /// The image, or half of it in each direction when the window needs no more.
     pub image: image.Image
+    /// The size of the whole image.
+    pub size: glimpse.viewport.Extent
+    /// Whether the file has more pixels than `image`.
+    priv half: bool
     /// The size tier that `shown` returns.
     priv tier: image.Lod
     /// The image at that tier, or `None` when that is its own size.
@@ -25,14 +31,36 @@ pub struct Shot {
     pub gray: glimpse.pixels.Rgb
 }
 
-/// A decoded image, readied for `room`.
-pub fn Shot.of(move img: image.Image, room: glimpse.viewport.Room) -> Shot fails { image.Error } {
-    let tier = room.tier(glimpse.viewport.Extent { w: img.w.to_u64(), h: img.h.to_u64() })
-    let fitted: Option<image.Image> = if tier == .Natural { .None } else { .Some(glimpse.pixels.scaled(img, tier)?) }
+/// A decoded image, readied for `room`. The whole image is `size`, and `img` can be half of it.
+pub fn Shot.of(move img: image.Image, size: glimpse.viewport.Extent, room: glimpse.viewport.Room) -> Shot fails { image.Error } {
+    let tier = room.tier(size)
+    let fitted = copy(img, tier)?
     let small = if fitted is .Some(copy) { shrink(copy)? } else { shrink(img)? }
     let plain = glimpse.pixels.backdrop(img, false)
     let gray = glimpse.pixels.backdrop(img, true)
-    Shot { image: move img, tier, fitted: move fitted, small, plain, gray }
+    let half = img.w.to_u64() < size.w || img.h.to_u64() < size.h
+    Shot { image: move img, size, half, tier, fitted: move fitted, small, plain, gray }
+}
+
+/// `img` at `tier`, or `None` when it is not larger than that.
+priv fn copy(img: image.Image, tier: image.Lod) -> Option<image.Image> fails { image.Error } {
+    if tier is .Edge(edge) && edge < std.num.max(img.w, img.h) { .Some(glimpse.pixels.scaled(img, tier)?) } else { .None }
+}
+
+/// Whether the image has all the pixels that `tier` needs.
+pub fn Shot.sharp(s: Shot, tier: image.Lod) -> bool {
+    !s.half || tier is .Edge(edge) && edge <= std.num.max(s.image.w, s.image.h)
+}
+
+/// Takes the whole image from `whole`, a later reading of the file. When that failed or the file
+/// changed, the half stays, and counts as all there is.
+pub fn Shot.sharpen(mut s: Shot, move whole: Result<Shot, str>) {
+    s.half = false
+    if move whole is .Ok(w) && !w.half && w.size == s.size {
+        s.tier = w.tier
+        s.image = move w.image
+        s.fitted = move w.fitted
+    }
 }
 
 /// The image to draw. It is much smaller than a large photo, so changing it is quick.
@@ -44,7 +72,7 @@ pub fn Shot.shown(s: Shot) -> view image.Image from { s } {
 pub fn Shot.fit(mut s: Shot, tier: image.Lod) {
     if s.tier == tier { return }
     s.tier = tier
-    s.fitted = if tier == .Natural { .None } else { (try glimpse.pixels.scaled(s.image, tier)).ok() }
+    s.fitted = (try copy(s.image, tier)).ok() ?? .None
 }
 
 pub fn Shot.bytes(s: Shot) -> u64 {
@@ -100,7 +128,11 @@ priv fn go_on(ticket: u64, count: u64, mut told: u64, answers: std.sync.Channel<
 
 priv fn decode(path: str, room: glimpse.viewport.Room) -> Result<Shot, str> needs { std.sys.Fs } {
     try {
-        .Ok(Shot.of(read(path)?, room)?)
+        let bytes = std.sys.Fs.read(path)?
+        if half(bytes, room) is .Some(shot) { return .Ok(move shot) }
+        let img = image.decode(bytes, CAPS)?
+        let size = glimpse.viewport.Extent { w: img.w.to_u64(), h: img.h.to_u64() }
+        .Ok(Shot.of(move img, size, room)?)
     } catch {
         std.sys.IoError { kind, .. } => .Err(kind.message())
         image.Error.Malformed => .Err("the file is damaged")
@@ -109,14 +141,22 @@ priv fn decode(path: str, room: glimpse.viewport.Room) -> Result<Shot, str> need
     }
 }
 
-priv fn sketch(path: str) -> Option<image.Image> needs { std.sys.Fs } {
-    try { .Some(shrink(read(path)?)?) } catch {
-        std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+/// The JPEG in `bytes` at half size, when that is enough for `room`. It takes a quarter of the
+/// memory and less time. `None` leaves everything else, also what is damaged, to a whole reading.
+priv fn half(bytes: [u8], room: glimpse.viewport.Room) -> Option<Shot> {
+    let .Some(header) = image.probe(bytes, CAPS) else { return .None }
+    let size = glimpse.viewport.Extent { w: header.w.to_u64(), h: header.h.to_u64() }
+    let .Edge(edge) = room.tier(size) else { return .None }
+    if header.format != .Jpeg || (std.num.max(header.w, header.h) + 1) / 2 < edge { return .None }
+    try { .Some(Shot.of(image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale: 4 })?, size, room)?) } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
     }
 }
 
-priv fn read(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
-    image.decode(std.sys.Fs.read(path)?, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+priv fn sketch(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    try { .Some(shrink(image.decode(std.sys.Fs.read(path)?, CAPS)?)?) } catch {
+        std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
 }
 
 priv fn shrink(img: image.Image) -> image.Image fails { image.Error } {

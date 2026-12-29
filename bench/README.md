@@ -10,16 +10,21 @@ It prints the median time of each step: opening the folder in each order, and sh
 from it. Photos and settings are not changed. The photo times run from the key press until the window is drawn, with the
 app's own code and a hidden window of 1000 by 700. They include putting the photo on the GPU.
 
-Medians from 2026-12-30, six photos of each kind, in ms. "Before" scaled the full photo again for each step. "Now" the
-loader keeps a copy at the size the window needs.
+Medians from 2026-12-30, six photos of each kind, in ms. "Before" read every photo whole and scaled it again for each
+step. "Now" the loader keeps a copy at the size the window needs, and reads a large JPEG at half size until a zoom needs
+more.
 
 | Step | 24 MP JPEG, before | now | 12 MP JPEG, before | now | 2 MP PNG, before | now |
 |---|---|---|---|---|---|---|
-| Next photo, pressed right away | 94.2 | 82.8 | 49.3 | 45.2 | 12.3 | 11.7 |
-| Next photo, after a pause | 17.1 | 0.9 | 10.2 | 1.0 | 3.2 | 0.8 |
+| Next photo, pressed right away | 94.2 | 46.6 | 49.3 | 25.0 | 12.3 | 11.4 |
+| Next photo, after a pause | 17.1 | 0.8 | 10.2 | 0.9 | 3.2 | 0.6 |
 | Back to the previous photo | 16.9 | 0.7 | 10.1 | 0.8 | 3.1 | 0.6 |
-| Grayscale on | 17.3 | 1.3 | 10.5 | 1.6 | 3.4 | 1.1 |
+| Grayscale on | 17.3 | 1.5 | 10.5 | 1.7 | 3.4 | 1.2 |
 | Flip | 17.6 | 1.1 | 10.8 | 1.2 | 3.7 | 0.9 |
+| Zoomed in to 300% | - | 5.3 | - | 2.8 | - | 2.0 |
+| The same, with every pixel of the photo | - | 132.9 | - | 54.1 | - | 2.1 |
+
+Peak memory at the first photo, for a 24 MP JPEG, went from 370 to 302 MB.
 
 ## Against the Python app
 

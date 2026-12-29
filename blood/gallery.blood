@@ -50,6 +50,11 @@ pub fn Gallery.bytes(g: Gallery) -> u64 {
 /// Whether an answer is still to come.
 pub fn Gallery.busy(g: Gallery) -> bool { g.scans > 0 || !g.flying.is_empty() || !g.sketching.is_empty() }
 
+/// Whether `path` was not read yet, or only at half size while the window now needs more.
+priv fn Gallery.lacks(g: Gallery, path: str, room: glimpse.viewport.Room) -> bool {
+    if g.shot(path) is .Some(s) { !s.sharp(room.tier(s.size)) } else { g.index(path).is_none() }
+}
+
 /// What to send to the loaders now: a new scan, the current image, when that is here the one after
 /// it, and then the thumbnails that the history panel misses, one at a time.
 pub fn Gallery.asks(mut g: Gallery, mut a: glimpse.app.App) -> Vec<glimpse.loader.Ask> {
@@ -60,7 +65,7 @@ pub fn Gallery.asks(mut g: Gallery, mut a: glimpse.app.App) -> Vec<glimpse.loade
         g.ticket = scan.ticket
     }
     let current = if a.session.current() is .Some(p) { p.to_owned() } else { return out }
-    if g.index(current).is_none() {
+    if g.lacks(current, a.room()) {
         let taken = g.flying.len() + if g.sketching.is_empty() { 0 } else { 1 }
         if !g.flying.contains(current) && taken < LOADERS { g.send(current, a.room(), mut out) }
         return out
@@ -99,12 +104,19 @@ pub fn Gallery.forget(mut g: Gallery) {
 pub fn Gallery.scanned(mut g: Gallery) { g.scans -= std.num.min(g.scans, 1) }
 
 /// Keeps a decoded image, and drops the ones shown longest ago to stay under the limit. The current
-/// image always stays.
+/// image always stays. An image that is already here at half size becomes whole, unless the session
+/// moved on.
 pub fn Gallery.keep(mut g: Gallery, a: glimpse.app.App, path: str, move shot: Result<glimpse.loader.Shot, str>) {
     g.flying = [p.clone() for p in g.flying if p != path]
-    if g.index(path).is_some() { return }
-    g.entries.push(Entry { path: path.clone(), shot: move shot })
-    g.trim(if a.session.current() is .Some(p) { p.to_owned() } else { "" }, path)
+    let current = if a.session.current() is .Some(p) { p.to_owned() } else { "" }
+    if g.index(path) is .Some(i) {
+        if path != current { return }
+        if g.take(i) is .Some(half) {
+            half.sharpen(move shot)
+            g.entries.push(Entry { path: path.clone(), shot: .Ok(move half) })
+        }
+    } else { g.entries.push(Entry { path: path.clone(), shot: move shot }) }
+    g.trim(current, path)
 }
 
 /// Drops the images shown longest ago to stay under the limit, but not `current`. When that is
@@ -120,16 +132,20 @@ priv fn Gallery.trim(mut g: Gallery, current: str, added: str) {
 /// Readies the image on screen for `tier`. The loader did that, unless the zoom or the window
 /// changed since.
 pub fn Gallery.fit(mut g: Gallery, current: str, tier: image.Lod) {
-    if g.shot(current).is_none() { return }
     let .Some(i) = g.index(current) else { return }
-    let .Some(e) = g.entries.try_remove(i) else { return }
-    let shot = move e.shot
-    if move shot is .Ok(ready) {
+    if g.take(i) is .Some(ready) {
         ready.fit(tier)
         // The image on screen is the one shown last.
         g.entries.push(Entry { path: current.clone(), shot: .Ok(move ready) })
         g.trim(current, "")
     }
+}
+
+/// Takes entry `i` out to change it. A file that could not be shown stays.
+priv fn Gallery.take(mut g: Gallery, i: u64) -> Option<glimpse.loader.Shot> {
+    if g.entries[i].shot.is_err() { return .None }
+    let .Some(e) = g.entries.try_remove(i) else { return .None }
+    (move e.shot).ok()
 }
 
 /// Puts the current image on screen if it is decoded and not there yet. Returns whether it did.
@@ -140,7 +156,7 @@ pub fn Gallery.show(mut g: Gallery, mut a: glimpse.app.App) -> bool {
     let .Some(e) = g.entries.try_remove(i) else { return false }
     match e.shot {
         .Ok(shot) => {
-            a.extent = glimpse.viewport.Extent { w: shot.image.w.to_u64(), h: shot.image.h.to_u64() }
+            a.extent = shot.size
             a.adaptive = shot.plain
             a.adaptive_gray = shot.gray
             a.notice = ""

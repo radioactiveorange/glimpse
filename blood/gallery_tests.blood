@@ -1,11 +1,17 @@
 /// Plays the loaders by hand, so that answers can come late, twice or in the wrong order.
 namespace glimpse.gallery
 
+/// The room for the image in a window of 1000 by 700.
+const STAGE: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 988, h: 688 }
+
 /// A decoded image of `w` by `h` pixels.
 priv fn photo(w: u64, h: u64) -> Result<glimpse.loader.Shot, str> {
     let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: Vec.filled(w * h * 4, 9) }
-    let room = glimpse.viewport.Room { stage: glimpse.viewport.Extent { w: 988, h: 688 } }
-    try { .Ok(glimpse.loader.Shot.of(move img, room)?) } catch {
+    readied(move img, glimpse.viewport.Extent { w, h }, glimpse.viewport.Room { stage: STAGE })
+}
+
+priv fn readied(move img: image.Image, size: glimpse.viewport.Extent, room: glimpse.viewport.Room) -> Result<glimpse.loader.Shot, str> {
+    try { .Ok(glimpse.loader.Shot.of(move img, size, room)?) } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .Err("no image")
     }
 }
@@ -210,4 +216,71 @@ test "fitting keeps what is known about a damaged file" {
     g.keep(a, "a", .Err("the file is damaged"))
     g.fit("a", .Edge(1024))
     for ask in g.asks(mut a) { assert !(ask is .Decode { path, .. } && path == "a") }
+}
+
+/// A photo of 3000 by 2000 pixels, read at half size.
+priv fn halved() -> Result<glimpse.loader.Shot, str> {
+    let img = image.Image { w: 1500, h: 1000, pixels: Vec.filled(1500 * 1000 * 4, 9) }
+    readied(move img, glimpse.viewport.Extent { w: 3000, h: 2000 }, glimpse.viewport.Room { stage: STAGE })
+}
+
+/// Zooms in to three times the size, for which half the pixels are too few.
+priv fn zoom(mut a: glimpse.app.App) { for _i in 0..20 { a.update(.ZoomIn) } }
+
+test "zooming in fetches the whole photo once, and shows the half until then" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", halved())
+    assert g.show(mut a) && a.extent.w == 3000 && drawn(g, "a") == 1024
+    // The next photo is on its way, and the second loader is free.
+    assert wanted(mut g, mut a) == "b"
+    zoom(mut a)
+    assert wanted(mut g, mut a) == "a" && wanted(mut g, mut a) == ""
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 1500 && !g.show(mut a)
+    g.keep(a, "a", photo(3000, 2000))
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 3000 && !g.show(mut a) && a.extent.w == 3000
+    g.keep(a, "b", halved())
+    assert wanted(mut g, mut a) == "" && !g.busy()
+    // It stays whole.
+    a.update(.ResetZoom)
+    g.fit("a", a.room().tier(a.extent))
+    assert drawn(g, "a") == 1024
+    zoom(mut a)
+    assert wanted(mut g, mut a) == ""
+}
+
+test "a whole photo that comes too late is dropped, and fetched again when needed" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", halved())
+    assert g.show(mut a)
+    zoom(mut a)
+    assert wanted(mut g, mut a) == "a"
+    let before = g.bytes()
+    a.update(.Next)
+    g.keep(a, "a", photo(3000, 2000))
+    assert g.bytes() == before && !g.show(mut a) && a.picture == "a"
+    assert wanted(mut g, mut a) == "b"
+    g.keep(a, "b", shot(4))
+    assert g.show(mut a) && a.picture == "b"
+    a.update(.Previous)
+    assert g.show(mut a) && a.picture == "a" && wanted(mut g, mut a) == "a"
+}
+
+test "when the whole photo cannot be read, the half and its thumbnail stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let a = session()
+        let g = Gallery.new(LIMIT)
+        glimpse.jobs.take(mut a, mut g, .Decoded { path: "a", shot: halved() }, "/c")
+        assert g.show(mut a) && a.thumbs.picture("a").is_some()
+        zoom(mut a)
+        assert wanted(mut g, mut a) == "a"
+        glimpse.jobs.take(mut a, mut g, .Decoded { path: "a", shot: .Err("the file is gone") }, "/c")
+        assert !g.show(mut a) && a.picture == "a" && a.notice == "" && a.thumbs.picture("a").is_some()
+        g.fit("a", a.room().tier(a.extent))
+        // It is not asked for over and over.
+        assert drawn(g, "a") == 1500 && wanted(mut g, mut a) == "b"
+    }
 }
