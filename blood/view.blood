@@ -3,6 +3,8 @@ namespace glimpse.view
 
 /// Zoom steps for each point the wheel turns. A notch is 24 points.
 const STEPS: f32 = 16.0
+/// How opaque the timer bar is.
+const BAR: f32 = 0.55
 /// How a zoom moves. In and out are equal, and so are size and place: only then does the point
 /// under the pointer stay there on the way.
 const ZOOM: motion.Token = motion.Token { enter: motion.GLIDE.exit, exit: motion.GLIDE.exit }
@@ -197,13 +199,16 @@ priv fn picture(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
 
 priv fn overlay(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
     let on = a.countdown.state != .Off
-    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.55)) })
+    let (length, rest) = a.bar()
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, BAR)) })
+    // Rectangles start and end on whole pixels, so the last one fades instead.
+    let tip = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, BAR * rest)) })
     let thin = a.whole(3.0)
     v.col("overlay", ui.Box { w: .Fill, h: .Fill, justify: .End, gap: a.whole(12.0) }) { mut v =>
         if a.controls_shown() { controls(a, on, mut v) }
-        let left = if on { a.countdown.remaining.to_f32() / a.countdown.interval.to_f32() } else { 0.0 }
         v.row("timer", ui.Box { h: .Fixed { pt: thin } }) { mut v =>
-            v.rect("left", ui.Box { w: .Fixed { pt: a.stage().w.to_f32() * left }, h: .Fixed { pt: thin }, style: bar })
+            v.rect("left", ui.Box { w: .Fixed { pt: length }, h: .Fixed { pt: thin }, style: bar })
+            v.rect("tip", ui.Box { w: .Fixed { pt: 1.0 / a.scale }, h: .Fixed { pt: thin }, style: tip })
         }
     }
 }

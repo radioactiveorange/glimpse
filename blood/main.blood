@@ -64,9 +64,8 @@ priv fn shell(a: glimpse.app.App, mut sh: ui.app.Shell<ui.app.Main, glimpse.app.
         glimpse.library.base_name(path)
     }
     sh.window(ui.app.MAIN, title, 1000.0, 700.0)
-    if a.countdown.state == .Running || a.controls_shown() {
-        sh.every("second", std.time.millis(1000), .Second)
-    }
+    if a.controls_shown() { sh.every("second", std.time.millis(1000), .Second) }
+    if a.countdown.state == .Running { sh.every("beat", std.time.millis(a.beat().to_i64()), .Beat) }
     if a.busy { sh.every("answers", std.time.millis(15), .Poll) }
     if a.gliding > 0 { sh.every("glide", std.time.millis(100), .Rest) }
 }
@@ -101,7 +100,7 @@ priv fn run(mut a: glimpse.app.App, at: glimpse.jobs.Places, still: bool) -> u8 
                 opened = true
                 a.window = glimpse.viewport.Extent { w: info.w.to_u64(), h: info.h.to_u64() }
                 a.scale = info.scale
-                let changed = false
+                let changed = a.pass(std.sys.Clock.now() / 1000000)
                 if a.job != .Nothing { glimpse.jobs.run(mut a, at); changed = true }
                 while answers.try_recv() is .Ok(answer) { glimpse.jobs.take(mut a, mut g, move answer, at.collections); changed = true }
                 dispatch(mut a, mut g, asks, live)

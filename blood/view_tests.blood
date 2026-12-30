@@ -59,12 +59,57 @@ test "space starts and pauses the timer, which turns the page when it runs out" 
     let w = open_scene(a)
     a.countdown.set_interval(2)
     press(mut w, mut a, .Space, ui.Mods {})
-    assert a.countdown.state == .Running
-    a.update(.Second)
-    a.update(.Second)
+    assert a.pass(0) && a.pass(1999)
+    assert on_screen(a) == "/t/a.png"
+    assert a.pass(2000)
     assert on_screen(a) == "/t/b.png"
     press(mut w, mut a, .Space, ui.Mods {})
-    assert a.countdown.state == .Paused
+    assert a.countdown.state == .Paused && !a.pass(9000)
+}
+
+test "the timer bar shrinks by about half a pixel with every step" {
+    let bar = ui.key("viewer").child("main").child("stage").child("overlay").child("timer").child("left")
+    for scale in [1.0f32, 1.5] {
+        let a = session()
+        a.scale = scale
+        a.countdown.set_interval(60)
+        a.update(.TogglePause)
+        let w = open_scene(a)
+        let sh = ui.FakeShell {}
+        let last = a.stage().w.to_f32() * scale
+        let now: u64 = 0
+        while now < 60000 {
+            assert a.pass(now)
+            let (length, rest) = a.bar()
+            let pixels = length * scale + rest
+            assert rest >= 0.0 && rest < 1.0 && pixels <= last && last - pixels < 0.6
+            last = pixels
+            // The window shows the whole pixels. Every tenth step is enough to see that.
+            if now % (10 * a.beat()) == 0 {
+                w.invalidate()
+                let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+                let .Some(r) = w.rect_of(bar) else { fail std.NotFound {} }
+                assert (r.w - length).abs() < 0.02
+            }
+            now += a.beat()
+        }
+        assert last < 1.0 && on_screen(a) == "/t/a.png"
+    }
+}
+
+test "the bar moves often enough to look smooth, and no more often than that" {
+    let a = session()
+    let beats: Vec<u64> = []
+    for seconds in [5u64, 60, 3600] {
+        a.countdown.set_interval(seconds)
+        beats.push(a.beat())
+    }
+    assert beats[0] == 16 && beats[1] > 16 && beats[1] < 35 && beats[2] == 100
+    // Twice the pixels need twice the steps.
+    a.countdown.set_interval(120)
+    let one = a.beat()
+    a.scale = 2.0
+    assert a.beat() == one / 2
 }
 
 test "dragging pans and the wheel zooms" {
@@ -176,9 +221,9 @@ test "when the timer turns the page, the changes to the image are undone, and pa
     a.update(.FlipDown)
     a.update(.ToggleGray)
     a.viewport.pan_x = 9.0
-    for _i in 0..4 { a.update(.Second) }
+    assert a.pass(0) && a.pass(4999)
     assert on_screen(a) == "/t/a.png" && a.gray && a.viewport.level == glimpse.viewport.NOTCH
-    a.update(.Second)
+    assert a.pass(5000)
     assert on_screen(a) == "/t/b.png"
     assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport.level == 0 && a.viewport.pan_x == 0.0
     // Going on by hand keeps them.

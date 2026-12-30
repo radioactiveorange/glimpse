@@ -1,4 +1,4 @@
-/// The auto-advance timer, counted in whole seconds.
+/// The auto-advance timer. It follows a clock that the caller reads.
 namespace glimpse.countdown
 
 pub const DEFAULT_SECONDS: u64 = 60
@@ -9,13 +9,25 @@ pub enum State { Off, Running, Paused }
 @derive(Copy, Eq, Show)
 pub struct Countdown {
     pub state: State = .Off
+    /// Seconds per image.
     pub interval: u64 = DEFAULT_SECONDS
+    /// Milliseconds until the next image.
     pub remaining: u64 = 0
+    /// What the clock said when `remaining` was last right. Unknown right after a start, so that
+    /// the time before it does not count.
+    priv seen: Option<u64> = .None
 }
+
+pub fn Countdown.new() -> Countdown { Countdown {} }
 
 pub fn Countdown.start(mut c: Countdown) {
     c.state = .Running
-    c.remaining = c.interval
+    c.refill()
+}
+
+priv fn Countdown.refill(mut c: Countdown) {
+    c.remaining = c.interval * 1000
+    c.seen = .None
 }
 
 pub fn Countdown.stop(mut c: Countdown) {
@@ -28,7 +40,7 @@ pub fn Countdown.toggle(mut c: Countdown) {
     match c.state {
         .Off => c.start()
         .Running => c.state = .Paused
-        .Paused => c.state = .Running
+        .Paused => { c.state = .Running; c.seen = .None }
     }
 }
 
@@ -40,16 +52,21 @@ pub fn Countdown.set_interval(mut c: Countdown, seconds: u64) {
 
 /// Gives a new image its full time.
 pub fn Countdown.restart(mut c: Countdown) {
-    if c.state != .Off { c.remaining = c.interval }
+    if c.state != .Off { c.refill() }
 }
 
-/// Counts one second. Returns true when it is time for the next image.
-pub fn Countdown.tick(mut c: Countdown) -> bool {
+/// Counts until `now`, in milliseconds. Returns true when it is time for the next image.
+pub fn Countdown.pass(mut c: Countdown, now: u64) -> bool {
     if c.state != .Running { return false }
-    if c.remaining > 1 {
-        c.remaining -= 1
-        return false
-    }
-    c.remaining = c.interval
+    if c.seen is .Some(then) { c.remaining -= std.num.min(now - std.num.min(then, now), c.remaining) }
+    c.seen = .Some(now)
+    if c.remaining > 0 { return false }
+    c.refill()
+    c.seen = .Some(now)
     true
+}
+
+/// The part of the time that is left, from 1 down to 0.
+pub fn Countdown.left(c: Countdown) -> f32 {
+    if c.state == .Off { 0.0 } else { c.remaining.to_f32() / (c.interval * 1000).to_f32() }
 }

@@ -46,6 +46,9 @@ pub struct Scan {
 pub const PATIENCE: u64 = 10
 /// Moments of a tenth of a second until a zoom has come to rest.
 const GLIDE: u64 = 3
+/// The least and the most milliseconds between two steps of the timer bar.
+const FASTEST: f32 = 16.0
+const SLOWEST: f32 = 100.0
 
 /// A text field that can take the keyboard.
 @derive(Copy, Eq, Show)
@@ -80,7 +83,10 @@ pub enum Msg {
     Jump(u64)
     TogglePause
     StopTimer
+    /// A second passed while the controls were shown.
     Second
+    /// The timer bar is due to move. `App.pass` does the counting.
+    Beat
     ZoomIn
     ZoomOut
     /// Zooms by steps of `Viewport.level`, at a point that counts from the middle of the window.
@@ -137,7 +143,7 @@ pub struct App {
     pub title: str = ""
     pub session: glimpse.session.Session
     pub rng: std.rand.Rng
-    pub countdown: glimpse.countdown.Countdown = glimpse.countdown.Countdown {}
+    pub countdown: glimpse.countdown.Countdown = glimpse.countdown.Countdown.new()
     pub viewport: glimpse.viewport.Viewport = glimpse.viewport.Viewport {}
     /// Moments until a zoom has come to rest, zero when it has.
     pub gliding: u64 = 0
@@ -300,6 +306,25 @@ pub fn App.whole(a: App, points: f32) -> f32 { (points * a.scale).round() / a.sc
 /// Side of a button's icon. Leaves the same whole number of pixels on all sides.
 pub fn App.icon_side(a: App) -> f32 { a.whole(BUTTON) - 2.0 * a.whole(ICON_INSET) }
 
+/// Lets the timer run until `now`, in milliseconds of any steady clock. Returns whether it runs.
+pub fn App.pass(mut a: App, now: u64) -> bool {
+    if a.countdown.pass(now) && a.session.forward(mut a.rng) { a.undo_changes() }
+    a.countdown.state == .Running
+}
+
+/// The timer bar: the length of its whole pixels, in points, and how much it covers of one more.
+pub fn App.bar(a: App) -> (f32, f32) {
+    let pixels = a.stage().w.to_f32() * a.countdown.left() * a.scale
+    (pixels.floor() / a.scale, pixels - pixels.floor())
+}
+
+/// Milliseconds in which the timer bar moves by half a pixel. Steps that small look smooth, and a
+/// long timer draws only a few of them. No screen needs them faster than `FASTEST`.
+pub fn App.beat(a: App) -> u64 {
+    let halves = 2.0 * a.stage().w.to_f32() * a.scale
+    std.num.clamp((a.countdown.interval * 1000).to_f32() / halves, FASTEST, SLOWEST).to_u64()
+}
+
 pub fn App.controls_shown(a: App) -> bool { a.screen == .Viewer && a.idle < IDLE_LIMIT }
 
 pub fn App.backdrop(a: App) -> glimpse.pixels.Rgb {
@@ -406,10 +431,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Jump(i) => if a.session.jump(i) { a.countdown.restart() }
         .TogglePause => a.countdown.toggle()
         .StopTimer => a.countdown.stop()
-        .Second => {
-            a.idle += 1
-            if a.countdown.tick() && a.session.forward(mut a.rng) { a.undo_changes() }
-        }
+        .Second => a.idle += 1
+        .Beat => {}
         .ZoomIn => a.zoom(glimpse.viewport.NOTCH, 0.0, 0.0)
         .ZoomOut => a.zoom(-glimpse.viewport.NOTCH, 0.0, 0.0)
         .Zoom { by, x, y } => a.zoom(by, x, y)

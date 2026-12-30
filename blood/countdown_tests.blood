@@ -1,31 +1,41 @@
 namespace glimpse.countdown
 
-test "fires once per interval" {
+test "fires once per interval, whatever the steps" {
     let c = Countdown { interval: 3 }
     c.start()
-    assert !c.tick() && !c.tick()
-    assert c.remaining == 1
-    assert c.tick()
-    assert c.remaining == 3
+    assert !c.pass(5000) && c.left() == 1.0
+    assert !c.pass(5016) && c.remaining == 2984
+    assert !c.pass(6500) && c.left() == 0.5
+    assert !c.pass(7999) && c.remaining == 1
+    assert c.pass(8000) && c.left() == 1.0
+    // A step that comes late fires once, and the next image still gets its full time.
+    assert c.pass(20000) && c.remaining == 3000
+    assert !c.pass(22999) && c.pass(23000)
 }
 
-test "paused and off timers do not count" {
+test "time does not count before a start, while paused, or backwards" {
     let c = Countdown { interval: 2 }
-    assert !c.tick()
+    assert !c.pass(1000) && c.left() == 0.0
     c.toggle()
     assert c.state == .Running
+    assert !c.pass(900000) && c.remaining == 2000
+    assert !c.pass(900500) && c.remaining == 1500
     c.toggle()
-    assert c.state == .Paused && !c.tick() && c.remaining == 2
+    assert c.state == .Paused && !c.pass(950000) && c.remaining == 1500 && c.left() == 0.75
     c.toggle()
-    assert !c.tick() && c.tick()
+    assert !c.pass(990000) && c.remaining == 1500
+    assert !c.pass(980000) && c.remaining == 1500
+    assert c.pass(981500)
     c.stop()
-    assert c.state == .Off && c.remaining == 0
+    assert c.state == .Off && c.remaining == 0 && c.left() == 0.0
 }
 
-test "a new interval is at least a second and starts the count again" {
+test "a new image and a new interval start the count again" {
     let c = Countdown { interval: 10 }
     c.start()
-    let _ = c.tick()
+    assert !c.pass(0) && !c.pass(4000)
+    c.restart()
+    assert c.remaining == 10000 && !c.pass(4000) && !c.pass(13999) && c.pass(14000)
     c.set_interval(0)
-    assert c.interval == 1 && c.remaining == 1 && c.tick()
+    assert c.interval == 1 && c.remaining == 1000 && !c.pass(14000) && c.pass(15000)
 }
