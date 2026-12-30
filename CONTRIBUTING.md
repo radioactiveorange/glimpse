@@ -39,8 +39,15 @@ chore: update dependencies
 
 ## Releases
 
-There are none at the moment. The workflow that built and published them was for the earlier Python app, and went away
-with it. It comes back once the Blood version has a package. Until then a merge to `main` publishes nothing.
+**A merge to `main` publishes.** The release workflow runs the tests, and then
+[semantic-release](https://semantic-release.gitbook.io/) works out the next version from the commit messages. If there
+is one, it updates `CHANGELOG.md` and the version in `blood/package.blood`, builds the `.deb` and puts it in a GitHub
+release. Commits that call for no version publish nothing.
+
+`blood/package.blood` is the only place with the version. Do not change it by hand.
+
+`packaging/deb.sh` builds the same package on your computer. `packaging/ubuntu-deps.sh` first installs what it needs,
+except Blood. Pull requests build the package too, and keep it with a picture of its window under "Artifacts".
 
 ## Development workflow
 

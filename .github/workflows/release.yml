@@ -1,0 +1,54 @@
+name: Release
+
+# Every push to main is tested. When its commits call for a new version, it is also published.
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+
+      - name: Install Blood
+        uses: ./.github/actions/blood
+
+      - name: Install the build tools
+        run: packaging/ubuntu-deps.sh
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      # .releaserc.json says what this does: version, changelog, package, tag and release.
+      - name: Release
+        run: >
+          npx --yes
+          -p semantic-release@26
+          -p @semantic-release/changelog@8
+          -p @semantic-release/exec@8
+          -p @semantic-release/git@12
+          -p @semantic-release/github@13
+          -p conventional-changelog-conventionalcommits@10
+          semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: github-actions[bot]@users.noreply.github.com

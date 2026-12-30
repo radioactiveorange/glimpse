@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Glimpse
+Comment=Random image viewer for collections
+Exec=glimpse
+Icon=glimpse
+StartupWMClass=glimpse
+Terminal=false
+Categories=Graphics;Photography;Viewer;

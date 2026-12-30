@@ -11,9 +11,9 @@ a timer. Made for reference studies, for browsing large image libraries and for 
 
 Glimpse is written in [Blood](https://blood-lang.org/) and runs on **Linux**.
 
-> **Windows and macOS, or a ready-made package:** use
-> [version 1.7.1](https://github.com/radioactiveorange/glimpse/releases/tag/v1.7.1). It is the last version of the
-> earlier Python app, which is no longer developed. On Linux both versions use the same collections.
+> **Windows and macOS:** use [version 1.7.1](https://github.com/radioactiveorange/glimpse/releases/tag/v1.7.1). It is
+> the last version of the earlier Python app, which is no longer developed. On Linux both versions use the same
+> collections.
 
 ## What it does
 
@@ -27,19 +27,31 @@ Glimpse is written in [Blood](https://blood-lang.org/) and runs on **Linux**.
 
 ## Install
 
-There is no package yet, so you build it yourself. You need:
+Download the `.deb` from the [latest release](https://github.com/radioactiveorange/glimpse/releases/latest), and
+install it from the folder it is in:
 
-- An x86-64 computer with AVX2, and a Vulkan graphics driver
-- [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 0.0.26 and Clang 19 or newer
-- [`wgpu-native`](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local`
-- The development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig
+```sh
+sudo apt install ./glimpse-viewer-*-linux-x64.deb
+```
+
+A last line saying "Download is performed unsandboxed as root" is harmless: `apt` only notes that your home folder is
+private.
+
+It replaces version 1.7.1 and keeps your collections. You need Ubuntu 24.04, Linux Mint 22, Debian 13 or newer, an
+x86-64 processor with AVX2, and a graphics driver with Vulkan.
+
+### Build it yourself
+
+On Ubuntu 24.04, with [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 0.0.26 on the `PATH`:
 
 ```sh
 git clone https://github.com/radioactiveorange/glimpse.git
-cd glimpse/blood
-blood build glimpse.main -o glimpse
-./glimpse
+cd glimpse
+packaging/ubuntu-deps.sh   # Clang 19, development packages, and wgpu-native in /usr/local
+packaging/deb.sh           # writes the package to dist/
 ```
+
+[blood/README.md](blood/README.md) says how to run the app without a package.
 
 ## Use
 

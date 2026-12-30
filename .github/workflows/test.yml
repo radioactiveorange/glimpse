@@ -3,29 +3,21 @@ name: Test
 on:
   pull_request:
     branches: [ main ]
-  push:
-    branches: [ main ]
+  # release.yml runs these on main.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    env:
-      BLOOD_VERSION: 0.0.26
-      # From SHA256SUMS.txt of that release.
-      BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Blood
-        run: |
-          archive="$RUNNER_TEMP/blood.tar.gz"
-          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        uses: ./.github/actions/blood
 
       # The tests need no window and no GPU.
       - name: Test
@@ -37,3 +29,35 @@ jobs:
         run: |
           blood check
           blood lint
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Blood
+        uses: ./.github/actions/blood
+
+      - name: Install the build tools
+        run: packaging/ubuntu-deps.sh
+
+      - name: Build the package
+        run: packaging/deb.sh
+
+      # Mesa draws without a GPU. The app's own copy of wgpu-native has to be enough.
+      - name: Install it and draw a window
+        run: |
+          sudo rm /usr/local/lib/libwgpu_native.so
+          sudo apt-get install -q -y --no-install-recommends ./dist/glimpse-viewer-*.deb
+          glimpse --headless-render window.png --frames 1
+          file window.png | grep PNG
+
+      - name: Keep the package and the picture
+        uses: actions/upload-artifact@v7
+        with:
+          name: glimpse-viewer
+          path: |
+            dist/*.deb
+            window.png
+          if-no-files-found: error
