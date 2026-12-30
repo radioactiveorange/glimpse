@@ -27,7 +27,8 @@ file dialog on Linux.
 | Space | start or pause the timer |
 | F, V, G | flip across, flip down, grayscale |
 | B, H | background, history panel |
-| Ctrl + / - / 0, wheel | zoom in, out, reset |
+| Ctrl + / - / 0 | zoom in, out, reset |
+| Wheel | zoom at the pointer |
 | Drag | pan |
 | Right-click | menu, with everything above and more |
 | Wheel over the history panel | scroll it |

@@ -8,31 +8,62 @@ test "fit keeps the shape and touches the window" {
     assert fit(Extent { w: 0, h: 9 }, WINDOW) == Extent { w: 0, h: 0 }
 }
 
-test "zoom scales large images from fit and small ones from their own size" {
-    let v = Viewport { tenths: 20 }
-    assert v.shown(Extent { w: 4000, h: 1000 }, WINDOW) == Extent { w: 2000, h: 500 }
-    assert v.shown(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 200, h: 200 }
+const PHOTO: Extent = Extent { w: 4000, h: 1000 }
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a notch zooms by a quarter from what is on screen, for large and small images" {
+    let v = Viewport { level: NOTCH }
+    assert near(v.scale(), 1.25)
+    assert v.shown(PHOTO, WINDOW) == Extent { w: 1250, h: 313 }
+    assert v.shown(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 625, h: 625 }
+    let half: Viewport = Viewport { level: NOTCH / 2 }
+    assert near(half.scale() * half.scale(), 1.25)
 }
 
-test "zoom steps return to exactly fit and stop at the limits" {
+test "zooming in and out returns to exactly fit and stops at the limits" {
     let v = Viewport {}
-    for _i in 0..7 { v.zoom_in() }
-    for _i in 0..7 { v.zoom_out() }
+    for by in [NOTCH, NOTCH, 7, -NOTCH, -7, -NOTCH] { v.zoom(by, 300.0, -100.0, PHOTO, WINDOW) }
     assert v == Viewport {}
-    for _i in 0..200 { v.zoom_out() }
-    assert v.tenths == 1
-    for _i in 0..200 { v.zoom_in() }
-    assert v.tenths == 100
+    for _i in 0..50 { v.zoom(-NOTCH, 0.0, 0.0, PHOTO, WINDOW) }
+    assert near(v.scale(), 0.1)
+    for _i in 0..50 { v.zoom(NOTCH, 0.0, 0.0, PHOTO, WINDOW) }
+    assert (v.scale() - 10.0).abs() < 0.01
+}
+
+/// Where along the image the window shows `x`, from 0 to 1.
+priv fn along(v: Viewport, x: f32) -> f32 { (x - v.pan_x) / v.shown(PHOTO, WINDOW).w.to_f32() + 0.5 }
+
+test "the point under the pointer stays there, also when the pointer moves in between" {
+    let v = Viewport {}
+    let at = along(v, 200.0)
+    for _i in 0..5 { v.zoom(NOTCH, 200.0, 0.0, PHOTO, WINDOW) }
+    assert (along(v, 200.0) - at).abs() < 0.001
+    let other = along(v, -350.0)
+    for _i in 0..2 { v.zoom(-NOTCH, -350.0, 0.0, PHOTO, WINDOW) }
+    assert (along(v, -350.0) - other).abs() < 0.001
+}
+
+test "zooming leaves no gap that the image can fill, and centers it where it fits" {
+    let v = Viewport {}
+    for _i in 0..3 { v.zoom(NOTCH, 400.0, 240.0, PHOTO, WINDOW) }
+    // 1953 x 488 points in a window of 1000 x 500: only the width is cut off.
+    assert v.pan_x < -300.0 && v.pan_y == 0.0
+    // At the far left on the way out, the right edge would come inside the window.
+    for _i in 0..2 { v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW) }
+    assert v.pan_x >= -125.0 && v.pan_x <= 125.0
+    v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW)
+    assert v == Viewport {}
 }
 
 test "panning stops at the image edge when zoomed, and at a quarter window when not" {
     let image = Extent { w: 4000, h: 1000 }
-    let v = Viewport { tenths: 20 }
+    let v = Viewport { level: 3 * NOTCH }
     v.pan(9999, -9999, image, WINDOW)
-    assert v.pan_x == 550 && v.pan_y == -50
+    assert v.pan_x == 526.0 && v.pan_y == -44.0 && v.dragged_x == 526.0 && v.dragged_y == -44.0
     let w = Viewport {}
     w.pan(-9999, 9999, image, WINDOW)
-    assert w.pan_x == -125 && w.pan_y == 125
+    assert w.pan_x == -125.0 && w.pan_y == 125.0
     w.reset()
-    assert w == Viewport {}
+    assert w.pan_x == 0.0 && w.pan_y == 0.0 && w.level == 0
 }

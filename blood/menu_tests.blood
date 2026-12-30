@@ -175,11 +175,11 @@ test "Random draws a new image and drops the changes, and Next keeps them" {
     a.update(.Previous)
     for msg in [glimpse.app.Msg.ToggleGray, glimpse.app.Msg.FlipAcross, glimpse.app.Msg.FlipDown, glimpse.app.Msg.ZoomIn] { a.update(msg.clone()) }
     a.update(.Next)
-    assert a.session.position() == 1 && a.gray && a.flipped_across && a.viewport.tenths == 11
+    assert a.session.position() == 1 && a.gray && a.flipped_across && a.viewport.level > 0
     a.update(.Previous)
     a.update(.Random)
     assert a.session.trail() == ["/t/a.png", "/t/c.png"]
-    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport == glimpse.viewport.Viewport {}
+    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport.level == 0 && a.viewport.pan_x == 0.0
 }
 
 test "a custom interval is typed, checked and kept" {

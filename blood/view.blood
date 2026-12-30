@@ -1,6 +1,12 @@
 /// Draws the viewer, and hands the other screens to `start`.
 namespace glimpse.view
 
+/// Zoom steps for each point the wheel turns. A notch is 24 points.
+const STEPS: f32 = 16.0
+/// How a zoom moves. In and out are equal, and so are size and place: only then does the point
+/// under the pointer stay there on the way.
+const ZOOM: motion.Token = motion.Token { enter: motion.GLIDE.exit, exit: motion.GLIDE.exit }
+
 priv fn paint(c: glimpse.pixels.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 1.0) }
 
 pub fn draw(_window: ui.app.Main, a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
@@ -95,7 +101,7 @@ priv fn shortcuts(mut v: ui.View<glimpse.app.Msg>) {
         v.col("list", ui.Box { gap: 5.0 }) { mut v =>
             let all = glimpse.keys.all()
             for i in 0..all.len() { line(mut v, i, all[i].keys, all[i].does) }
-            line(mut v, all.len(), "Wheel", "Zoom")
+            line(mut v, all.len(), "Wheel", "Zoom at the pointer")
             line(mut v, all.len() + 1, "Drag", "Move the image")
             line(mut v, all.len() + 2, "Right-click", "Menu")
         }
@@ -156,7 +162,10 @@ priv fn react(a: glimpse.app.App, e: ui.InputEvent) -> ui.Reply<glimpse.app.Msg>
     let x = e.x.to_i64()
     let y = e.y.to_i64()
     match e.kind {
-        .Wheel { dy, .. } => if dy < 0.0 { .Send(.ZoomIn) } else if dy > 0.0 { .Send(.ZoomOut) } else { .Pass }
+        .Wheel { dy, .. } => {
+            let by = (-dy * STEPS).round().to_i64()
+            if by == 0 { .Pass } else { .Send(.Zoom { by, x: e.x - e.rect.w / 2.0, y: e.y - e.rect.h / 2.0 }) }
+        }
         .Down { button, .. } => if button == .Left { .Send(.Grab { x, y }) } else if button == .Right {
             .Send(.OpenMenu(glimpse.menu.Menu { x: std.num.max(x, 0).to_u64(), y: std.num.max(y, 0).to_u64() }))
         } else { .Pass }
@@ -166,12 +175,17 @@ priv fn react(a: glimpse.app.App, e: ui.InputEvent) -> ui.Reply<glimpse.app.Msg>
     }
 }
 
-/// The image, moved off center by padding the opposite side with twice the pan distance.
+/// The image, moved off center by padding the opposite side with twice the pan distance. A zoom
+/// glides to its size and place, but a drag moves the image at once. Another image has springs of
+/// its own, so it does not glide in from where the last one was.
 priv fn picture(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
-    let shown = a.viewport.shown(a.extent, a.stage())
-    let size = ui.Size { w: shown.w.to_f32(), h: shown.h.to_f32() }
-    let x = a.viewport.pan_x.to_f32() * 2.0
-    let y = a.viewport.pan_y.to_f32() * 2.0
+    let port = a.viewport
+    let fitted = glimpse.viewport.fit(a.extent, a.stage())
+    // In thousandths, because a spring stops as soon as it is within a thousandth.
+    let scale = v.spring("scale ${a.picture}", port.scale() * 1000.0, ZOOM) / 1000.0
+    let size = ui.Size { w: fitted.w.to_f32() * scale, h: fitted.h.to_f32() * scale }
+    let x = (v.spring("x ${a.picture}", port.pan_x - port.dragged_x, ZOOM) + port.dragged_x) * 2.0
+    let y = (v.spring("y ${a.picture}", port.pan_y - port.dragged_y, ZOOM) + port.dragged_y) * 2.0
     v.spacer("before", .Fixed { pt: std.num.max(x, 0.0) }, .Fixed { pt: 0.0 })
     v.col("down", ui.Box.fixed(size.w, size.h + std.num.max(y, -y))) { mut v =>
         v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(y, 0.0) })

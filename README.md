@@ -55,7 +55,8 @@ You can also name a folder or a collection: `glimpse ~/Pictures` or `glimpse "Co
 | Space | start or pause the timer |
 | F, V, G | flip across, flip down, grayscale |
 | B, H | background, history panel |
-| Ctrl + / - / 0, wheel | zoom in, out, reset |
+| Ctrl + / - / 0 | zoom in, out, reset |
+| Wheel | zoom at the pointer |
 | Drag | pan |
 | Right-click | menu with everything |
 | Escape | collections and back |

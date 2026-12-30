@@ -68,6 +68,7 @@ priv fn shell(a: glimpse.app.App, mut sh: ui.app.Shell<ui.app.Main, glimpse.app.
         sh.every("second", std.time.millis(1000), .Second)
     }
     if a.busy { sh.every("answers", std.time.millis(15), .Poll) }
+    if a.gliding > 0 { sh.every("glide", std.time.millis(100), .Rest) }
 }
 
 /// Runs the window until it closes. With `still`, each frame waits for the images it shows, because
@@ -149,6 +150,9 @@ pub fn upload(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, mut look: 
     let sharp = if g.shot(a.picture) is .Some(s) { s.sharp(tier) } else { return false }
     let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier, sharp }
     if want == look { return false }
+    // While the image shrinks, the larger copy still fits it better. Making the smaller one takes
+    // a moment, which would show in the middle of a zoom.
+    if a.gliding > 0 && edge(tier) < edge(look.tier) && want == (Look { tier, sharp, ..look.clone() }) { return false }
     g.fit(a.picture, tier)
     let .Some(shot) = g.shot(a.picture) else { return false }
     let img = shot.shown()
@@ -164,6 +168,9 @@ pub fn upload(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, mut look: 
     look = move want
     true
 }
+
+/// The longer side of an image at `tier`, or the most there is for its own size.
+priv fn edge(tier: image.Lod) -> u32 { if tier is .Edge(side) { side } else { std.u32.MAX } }
 
 /// Draws the icons for the buttons when the screen's scale is new. Returns whether it did.
 priv fn draw_icons(mut a: glimpse.app.App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {

@@ -44,6 +44,8 @@ pub struct Scan {
 
 /// Polls to wait before showing that something is loading. Shorter waits go unmentioned.
 pub const PATIENCE: u64 = 10
+/// Moments of a tenth of a second until a zoom has come to rest.
+const GLIDE: u64 = 3
 
 /// A text field that can take the keyboard.
 @derive(Copy, Eq, Show)
@@ -81,6 +83,8 @@ pub enum Msg {
     Second
     ZoomIn
     ZoomOut
+    /// Zooms by steps of `Viewport.level`, at a point that counts from the middle of the window.
+    Zoom { by: i64, x: f32, y: f32 }
     ResetZoom
     Grab { x: i64, y: i64 }
     Drag { x: i64, y: i64 }
@@ -107,6 +111,8 @@ pub enum Msg {
     Close
     /// A moment passed while a loader was working.
     Poll
+    /// A moment passed since a zoom.
+    Rest
     StopScan
     /// Scrolls the history panel, in 64ths of a point.
     Roll(i64)
@@ -133,6 +139,8 @@ pub struct App {
     pub rng: std.rand.Rng
     pub countdown: glimpse.countdown.Countdown = glimpse.countdown.Countdown {}
     pub viewport: glimpse.viewport.Viewport = glimpse.viewport.Viewport {}
+    /// Moments until a zoom has come to rest, zero when it has.
+    pub gliding: u64 = 0
     pub window: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 1000, h: 700 }
     /// Screen pixels per point.
     pub scale: f32 = 1.0
@@ -319,6 +327,11 @@ priv fn App.show(mut a: App, screen: Screen, focus: Option<Field>) {
     a.problem = ""
 }
 
+priv fn App.zoom(mut a: App, by: i64, x: f32, y: f32) {
+    a.viewport.zoom(by, x, y, a.extent, a.stage())
+    a.gliding = GLIDE
+}
+
 /// Shows the image as it is in its file, whole and centered.
 priv fn App.undo_changes(mut a: App) {
     a.viewport.reset()
@@ -397,9 +410,11 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.idle += 1
             if a.countdown.tick() && a.session.forward(mut a.rng) { a.undo_changes() }
         }
-        .ZoomIn => a.viewport.zoom_in()
-        .ZoomOut => a.viewport.zoom_out()
-        .ResetZoom => a.viewport.reset()
+        .ZoomIn => a.zoom(glimpse.viewport.NOTCH, 0.0, 0.0)
+        .ZoomOut => a.zoom(-glimpse.viewport.NOTCH, 0.0, 0.0)
+        .Zoom { by, x, y } => a.zoom(by, x, y)
+        .ResetZoom => { a.viewport.reset(); a.gliding = GLIDE }
+        .Rest => a.gliding -= std.num.min(a.gliding, 1)
         .Grab { x, y } => { a.grab = .Some((x, y)); a.idle = 0 }
         .Drag { x, y } => {
             if a.grab is .Some(from) {
@@ -424,7 +439,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.undo_changes()
             a.countdown.restart()
         }
-        .ResetPan => { a.viewport.pan_x = 0; a.viewport.pan_y = 0 }
+        .ResetPan => a.viewport.center()
         .SetBackground(b) => a.background = b
         .SetInterval(seconds) => a.every(seconds)
         .AskInterval => {

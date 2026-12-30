@@ -49,9 +49,9 @@ test "letter keys change the picture and Ctrl zooms" {
     press(mut w, mut a, .Char { ch: 'h' }, ui.Mods {})
     assert a.gray && a.flipped_across && a.background == .Gray && a.history
     press(mut w, mut a, .Char { ch: '=' }, ui.Mods { cmd: true })
-    assert a.viewport.tenths == 11
+    assert a.viewport.level == glimpse.viewport.NOTCH
     press(mut w, mut a, .Char { ch: '0' }, ui.Mods { cmd: true })
-    assert a.viewport.tenths == 10
+    assert a.viewport.level == 0
 }
 
 test "space starts and pauses the timer, which turns the page when it runs out" {
@@ -72,13 +72,13 @@ test "dragging pans and the wheel zooms" {
     let w = open_scene(a)
     w.input_with(mut a, .Down { x: 500.0, y: 300.0 }, paint_app, step)
     w.input_with(mut a, .Move { x: 540.0, y: 280.0 }, paint_app, step)
-    assert a.viewport.pan_x == 40 && a.viewport.pan_y == -20
+    assert a.viewport.pan_x == 40.0 && a.viewport.pan_y == -20.0
     w.input_with(mut a, .Up { x: 540.0, y: 280.0 }, paint_app, step)
     assert a.grab.is_none()
-    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: -20.0 }, paint_app, step)
-    assert a.viewport.tenths == 11
-    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: 20.0 }, paint_app, step)
-    assert a.viewport.tenths == 10
+    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: -24.0 }, paint_app, step)
+    assert a.viewport.level == glimpse.viewport.NOTCH
+    w.input_with(mut a, .Wheel { x: 500.0, y: 300.0, dy: 24.0 }, paint_app, step)
+    assert a.viewport.level == 0
 }
 
 test "the control bar works by click and hides when idle" {
@@ -123,11 +123,12 @@ test "the image is centered at fit" {
 
 test "a zoomed image stays centered past the window edges, and follows the pan" {
     let a = session()
-    a.viewport.tenths = 20
-    assert image_rect(a) == (-417, -338, 1834, 1376)
-    a.viewport.pan_x = 100
-    a.viewport.pan_y = -60
-    assert image_rect(a) == (-317, -398, 1834, 1376)
+    // 917 x 688 at fit, and three notches make it 1.953 times as large.
+    a.viewport.level = 3 * glimpse.viewport.NOTCH
+    assert image_rect(a) == (-395, -321, 1791, 1343)
+    a.viewport.pan_x = 100.0
+    a.viewport.pan_y = -60.0
+    assert image_rect(a) == (-295, -381, 1791, 1343)
 }
 
 test "the history panel takes its width from the stage" {
@@ -157,7 +158,7 @@ test "the history panel follows the newest image, scrolls on the wheel and jumps
     w.invalidate()
     let sh = ui.FakeShell {}
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
-    assert row_rect(w, 0).is_some() && row_rect(w, 299).is_none() && a.viewport.tenths == 10
+    assert row_rect(w, 0).is_some() && row_rect(w, 299).is_none() && a.viewport.level == 0
     let .Some(r) = row_rect(w, 2) else { fail std.NotFound {} }
     w.input_with(mut a, .Down { x: r.x + 80.0, y: r.y + 20.0 }, paint_app, step)
     w.input_with(mut a, .Up { x: r.x + 80.0, y: r.y + 20.0 }, paint_app, step)
@@ -174,12 +175,12 @@ test "when the timer turns the page, the changes to the image are undone, and pa
     a.update(.FlipAcross)
     a.update(.FlipDown)
     a.update(.ToggleGray)
-    a.viewport.pan_x = 9
+    a.viewport.pan_x = 9.0
     for _i in 0..4 { a.update(.Second) }
-    assert on_screen(a) == "/t/a.png" && a.gray && a.viewport.tenths == 11
+    assert on_screen(a) == "/t/a.png" && a.gray && a.viewport.level == glimpse.viewport.NOTCH
     a.update(.Second)
     assert on_screen(a) == "/t/b.png"
-    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport.tenths == 10 && a.viewport.pan_x == 0
+    assert !a.gray && !a.flipped_across && !a.flipped_down && a.viewport.level == 0 && a.viewport.pan_x == 0.0
     // Going on by hand keeps them.
     a.update(.ToggleGray)
     a.update(.Next)
@@ -233,5 +234,73 @@ test "the buttons do what their icons say" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
     }
-    assert on_screen(a) == "/t/b.png" && a.viewport.tenths == 11 && a.countdown.state == .Running
+    assert on_screen(a) == "/t/b.png" && a.viewport.level == glimpse.viewport.NOTCH && a.countdown.state == .Running
+}
+
+/// The image on screen `ms` milliseconds after the start: left, top, width.
+priv fn image_after(mut w: ui.Scene<glimpse.app.Msg>, mut a: glimpse.app.App, ms: u64) -> (f32, f32, f32) {
+    w.input_with(mut a, .Tick { now_ns: 1_000_000_000 + ms * 1_000_000 }, paint_app, step)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, paint_app)
+    let id = ui.key("viewer").child("main").child("stage").child("center").child("down").child("image")
+    let r = w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    (r.x, r.y, r.w)
+}
+
+test "a notch of the wheel glides to the new size, around the pointer" {
+    let a = session()
+    let w = open_scene(a)
+    let (left, _, wide) = image_after(mut w, mut a, 0)
+    // The part of the image under the pointer, from 0 at its left edge to 1.
+    let under = (300.0 - left) / wide
+    // Two quick notches in, and the second one comes while the first still moves.
+    let last = wide
+    for start in [0u64, 60] {
+        let (_, _, size) = image_after(mut w, mut a, start)
+        last = size
+        w.input_with(mut a, .Wheel { x: 300.0, y: 350.0, dy: -24.0 }, paint_app, step)
+    }
+    assert last > wide && last < wide * 1.25
+    let steps: u64 = 0
+    for ms in 61..460 {
+        if ms % 16 != 0 { continue }
+        let (x, _, size) = image_after(mut w, mut a, ms)
+        assert size >= last && size - last < 90.0
+        if size > last { steps += 1 }
+        // While the image is narrower than the window, it stays centered instead.
+        if size > 1100.0 { assert ((300.0 - x) / size - under).abs() < 0.03 }
+        last = size
+    }
+    assert steps > 8 && (last - wide * 1.5625).abs() < 0.1
+    // A touchpad sends small moves, which make a small difference.
+    w.input_with(mut a, .Wheel { x: 300.0, y: 350.0, dy: 1.0 }, paint_app, step)
+    assert a.viewport.level == 2 * glimpse.viewport.NOTCH - 16
+}
+
+test "a drag moves the image at once, and so does another image" {
+    let a = session()
+    let w = open_scene(a)
+    for _i in 0..5 { a.update(.ZoomIn) }
+    w.invalidate()
+    let _ = image_after(mut w, mut a, 0)
+    let (x, _, wide) = image_after(mut w, mut a, 900)
+    w.input_with(mut a, .Down { x: 500.0, y: 300.0 }, paint_app, step)
+    w.input_with(mut a, .Move { x: 540.0, y: 300.0 }, paint_app, step)
+    let (moved, _, _) = image_after(mut w, mut a, 901)
+    assert (moved - x - 40.0).abs() < 0.1
+    a.update(.Random)
+    a.picture = "/t/b.png"
+    w.invalidate()
+    let (_, _, fit) = image_after(mut w, mut a, 902)
+    assert wide > 2700.0 && (fit - 917.0).abs() < 0.1
+}
+
+test "a zoom is at rest after a moment" {
+    let a = session()
+    assert a.gliding == 0
+    a.update(.Zoom { by: -40, x: 0.0, y: 0.0 })
+    a.update(.Rest)
+    assert a.gliding > 0
+    for _i in 0..9 { a.update(.Rest) }
+    assert a.gliding == 0 && a.viewport.level == -40
 }

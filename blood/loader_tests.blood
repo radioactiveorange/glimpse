@@ -134,9 +134,9 @@ test "fitting again replaces the copy, and the photo itself stays" {
     }
 }
 
-/// `room` zoomed in to `tenths`.
-priv fn zoomed(tenths: u64) -> glimpse.viewport.Room {
-    glimpse.viewport.Room { viewport: glimpse.viewport.Viewport { tenths }, stage: ROOM.stage }
+/// The room zoomed in by ten notches, to more than nine times the size.
+priv fn zoomed() -> glimpse.viewport.Room {
+    glimpse.viewport.Room { viewport: glimpse.viewport.Viewport { level: 10 * glimpse.viewport.NOTCH }, stage: ROOM.stage }
 }
 
 /// What a loader makes of the file `bytes` for `room`.
@@ -169,7 +169,7 @@ test "a JPEG is read whole when half is not enough" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let file = image.jpeg_encode(stripes(3000, 2000), 90)?
         let whole = image.decode(file, CAPS)?
-        let near = good(file, zoomed(100))?
+        let near = good(file, zoomed())?
         assert near.sharp(.Natural) && near.shown().pixels == whole.pixels
         // Half of 2047 pixels rounds up to just enough, and half of 2046 is one too few.
         let enough = good(image.jpeg_encode(stripes(2047, 10), 90)?, ROOM)?
@@ -194,11 +194,11 @@ test "the whole image replaces the half, but only of the same photo" {
         let file = image.jpeg_encode(stripes(3000, 2000), 90)?
         let half = good(file, ROOM)?
         let shot = half.clone()
-        shot.sharpen(read(file, zoomed(100))?)
+        shot.sharpen(read(file, zoomed())?)
         assert shot.shown().w == 3000 && shot.sharp(.Natural) && shot.bytes() == 3000 * 2000 * 4
         // The colors behind the image stay, so that zooming does not change them.
         assert shot.plain == half.plain && shot.gray == half.gray
-        for other in [read(image.jpeg_encode(stripes(2000, 3000), 90)?, zoomed(100))?, .Err("gone"), read(file, ROOM)?] {
+        for other in [read(image.jpeg_encode(stripes(2000, 3000), 90)?, zoomed())?, .Err("gone"), read(file, ROOM)?] {
             let kept = half.clone()
             kept.sharpen(other.clone())
             assert kept.image.w == 1500 && kept.shown().w == 1024 && kept.sharp(.Natural)

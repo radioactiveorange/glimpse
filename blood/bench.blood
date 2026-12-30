@@ -9,8 +9,8 @@ namespace glimpse.bench
 const OPENS: u64 = 5
 /// How many photos to show, spread evenly over the folder.
 const PHOTOS: u64 = 18
-/// Zoom steps to three times the size, where half the pixels of most photos are too few.
-const ZOOM: u64 = 20
+/// Notches to three times the size, where half the pixels of most photos are too few.
+const ZOOM: u64 = 5
 
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, ui.WindowHost } {
@@ -141,6 +141,8 @@ priv fn show(move paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.
     let fresh: Vec<u64> = []
     let near: Vec<u64> = []
     let whole: Vec<u64> = []
+    let spin: Vec<u64> = []
+    let rest: Vec<u64> = []
     for _i in 1..count {
         load(mut d)
         ready.push(press(mut d, .Next))
@@ -166,7 +168,12 @@ priv fn show(move paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.
         load(mut d)
         frame(mut d)
         whole.push(std.perf.now_ns() - from)
-        let _ = press(mut d, .ResetZoom)
+        // Back out with the wheel, one notch in each frame, with the whole photo to work from.
+        let slowest: u64 = 0
+        for _z in 0..ZOOM { slowest = std.num.max(slowest, press(mut d, .Zoom { by: -glimpse.viewport.NOTCH, x: 200.0, y: 100.0 })) }
+        spin.push(slowest)
+        for _t in 0..4 { d.a.update(.Rest) }
+        rest.push(press(mut d, .Stir))
     }
     std.sys.Stdio.write_out("$count photos, times include drawing the window\n")?
     tell("next photo, pressed right away", move fresh)?
@@ -176,6 +183,8 @@ priv fn show(move paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.
     tell("flip", move flip)?
     tell("zoomed in to 300%", move near)?
     tell("zoomed in to 300%, with every pixel of the photo", move whole)?
+    tell("zooming back out, slowest frame", move spin)?
+    tell("the frame after it has come to rest", move rest)?
     tell("only drawing the window", move still)?
     0
 }

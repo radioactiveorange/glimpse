@@ -173,7 +173,7 @@ test "a loader is told the zoom, the room and the scale of the window" {
     let rooms: Vec<glimpse.viewport.Room> = []
     for ask in g.asks(mut a) { if ask is .Decode { room, .. } { rooms.push(room) } }
     assert rooms.len() == 1 && rooms[0] == a.room()
-    assert rooms[0].scale == 2.0 && rooms[0].viewport.tenths == 11 && rooms[0].stage == a.stage()
+    assert rooms[0].scale == 2.0 && rooms[0].viewport.level == glimpse.viewport.NOTCH && rooms[0].stage == a.stage()
 }
 
 /// Width of the image to draw for `path`, zero when it is not here.
@@ -188,7 +188,7 @@ test "another window size or zoom fits the photo on screen again" {
     g.fit("a", a.room().tier(a.extent))
     assert drawn(g, "a") == 2048
     // Zoomed in past the largest copy, the photo itself is drawn.
-    for _i in 0..30 { a.update(.ZoomIn) }
+    for _i in 0..7 { a.update(.ZoomIn) }
     g.fit("a", a.room().tier(a.extent))
     assert drawn(g, "a") == 3000
     a.update(.ResetZoom)
@@ -225,7 +225,7 @@ priv fn halved() -> Result<glimpse.loader.Shot, str> {
 }
 
 /// Zooms in to three times the size, for which half the pixels are too few.
-priv fn zoom(mut a: glimpse.app.App) { for _i in 0..20 { a.update(.ZoomIn) } }
+priv fn zoom(mut a: glimpse.app.App) { for _i in 0..5 { a.update(.ZoomIn) } }
 
 test "zooming in fetches the whole photo once, and shows the half until then" {
     let a = session()

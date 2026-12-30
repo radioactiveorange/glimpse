@@ -40,7 +40,7 @@ pub fn items(a: glimpse.app.App, m: Menu) -> Vec<Item> {
             entry("Zoom in", .ZoomIn),
             entry("Zoom out", .ZoomOut),
             entry("Reset the zoom", .ResetZoom),
-            entry("Reset the position", .ResetPan, a.viewport.tenths > 10),
+            entry("Reset the position", .ResetPan, a.viewport.level > 0),
         ]
         .Background => {
             let out: Vec<Item> = [turn("‹ Back", m, .Main), .Rule]

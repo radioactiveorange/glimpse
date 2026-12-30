@@ -23,6 +23,7 @@ more.
 | Flip | 17.6 | 1.1 | 10.8 | 1.2 | 3.7 | 0.9 |
 | Zoomed in to 300% | - | 5.3 | - | 2.8 | - | 2.0 |
 | The same, with every pixel of the photo | - | 132.9 | - | 54.1 | - | 2.1 |
+| Slowest frame while zooming back out | - | 0.2 | - | 0.2 | - | 0.1 |
 
 Peak memory at the first photo, for a 24 MP JPEG, went from 370 to 302 MB.
 
