@@ -383,7 +383,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         return
     }
     // Whatever is picked in the menu also closes it. Time passing and the pointer moving do not.
-    let passive = msg == .Second || msg == .Poll || msg == .Stir || msg == .Drop
+    let passive = msg == .Second || msg == .Beat || msg == .Rest || msg == .Poll || msg == .Stir || msg == .Drop
     if a.over is .Menu(_) && !passive { a.over = .Nothing }
     let place = (a.session.position(), a.session.trail().len(), a.history)
     match move msg {

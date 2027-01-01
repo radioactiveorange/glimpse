@@ -138,8 +138,21 @@ test "Escape closes what is over the viewer and stays in the viewer" {
 test "time and pointer movement leave the menu open" {
     let a = session()
     a.over = at(1, 1, .Main)
-    for msg in [glimpse.app.Msg.Second, glimpse.app.Msg.Stir, glimpse.app.Msg.Drop] { a.update(msg.clone()) }
-    assert a.over == at(1, 1, .Main)
+    // The first four are all that the window sends by itself.
+    for msg in [glimpse.app.Msg.Second, glimpse.app.Msg.Beat, glimpse.app.Msg.Rest, glimpse.app.Msg.Poll, glimpse.app.Msg.Stir, glimpse.app.Msg.Drop] {
+        a.update(msg.clone())
+        assert a.over == at(1, 1, .Main)
+    }
+}
+
+test "the menu stays and works while the timer runs" {
+    let a = session()
+    let w = open(a)
+    a.update(.TogglePause)
+    a.update(.OpenMenu(Menu { x: 300, y: 40 }))
+    for _i in 0..20 { a.update(.Beat); show(mut w, a) }
+    assert a.countdown.state == .Running && a.over == at(300, 40, .Main)
+    assert pick(mut w, mut a, "Next") && a.session.position() == 1 && a.over == .Nothing
 }
 
 priv fn find(a: glimpse.app.App, page: Page, label: str) -> Option<(bool, bool)> {
