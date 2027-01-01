@@ -163,17 +163,58 @@ priv fn image_rect(a: glimpse.app.App) -> (i64, i64, i64, i64) {
 
 test "the image is centered at fit" {
     // 4000 x 3000 in a 988 x 688 stage inside a 1000 x 700 window.
-    assert image_rect(session()) == (41, 6, 917, 688)
+    assert image_rect(session()) == (42, 6, 917, 688)
+}
+
+test "a small image starts at its own size, and moves and zooms from there" {
+    let a = session()
+    a.extent = glimpse.viewport.Extent { w: 33, h: 20 }
+    assert image_rect(a) == (484, 340, 33, 20)
+    a.viewport.level = 3 * glimpse.viewport.NOTCH
+    assert image_rect(a) == (468, 331, 64, 39)
+    // Dragged past the edge of the window, and far away from the middle.
+    a.viewport.pan_x = -480.0
+    a.viewport.pan_y = 335.0
+    assert image_rect(a) == (-12, 666, 64, 39)
+}
+
+test "a small image covers whole pixels of the screen, so that it looks sharp" {
+    for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+        for wide in [33u64, 100, 101] {
+            let a = session()
+            a.scale = scale
+            a.extent = glimpse.viewport.Extent { w: wide, h: 77 }
+            let w = open_scene(a)
+            let id = ui.key("viewer").child("main").child("stage").child("center").child("down").child("image")
+            let .Some(r) = w.rect_of(id) else { fail std.NotFound {} }
+            assert (r.w * scale - wide.to_f32()).abs() < 0.07 && (r.h * scale - 77.0).abs() < 0.07
+            assert on_pixel(r.x, scale) && on_pixel(r.y, scale)
+        }
+    }
+}
+
+test "without anti-aliasing a zoomed small image gets a larger copy, and a photo does not" {
+    let a = session()
+    let w = open_scene(a)
+    press(mut w, mut a, .Char { ch: 'a' }, ui.Mods {})
+    assert !a.smooth && a.grain() == 1
+    for _i in 0..12 { a.update(.ZoomIn) }
+    // The photo is now at 3.3 times its own size, but a larger copy of it would take too much.
+    assert a.grain() == 1
+    a.extent = glimpse.viewport.Extent { w: 64, h: 64 }
+    assert a.grain() == 16
+    press(mut w, mut a, .Char { ch: 'a' }, ui.Mods {})
+    assert a.smooth && a.grain() == 1
 }
 
 test "a zoomed image stays centered past the window edges, and follows the pan" {
     let a = session()
     // 917 x 688 at fit, and three notches make it 1.953 times as large.
     a.viewport.level = 3 * glimpse.viewport.NOTCH
-    assert image_rect(a) == (-395, -321, 1791, 1343)
+    assert image_rect(a) == (-396, -322, 1792, 1344)
     a.viewport.pan_x = 100.0
     a.viewport.pan_y = -60.0
-    assert image_rect(a) == (-295, -381, 1791, 1343)
+    assert image_rect(a) == (-296, -382, 1792, 1344)
 }
 
 test "the history panel takes its width from the stage" {
@@ -316,7 +357,10 @@ test "a notch of the wheel glides to the new size, around the pointer" {
         if size > 1100.0 { assert ((300.0 - x) / size - under).abs() < 0.03 }
         last = size
     }
-    assert steps > 8 && (last - wide * 1.5625).abs() < 0.1
+    assert steps > 8
+    // At rest, the image covers whole pixels, and it did not jump there.
+    let (x, _, size) = image_after(mut w, mut a, 1200)
+    assert on_pixel(x, 1.0) && on_pixel(size, 1.0) && size - last < 0.2 && (size - 1433.33).abs() < 0.6
     // A touchpad sends small moves, which make a small difference.
     w.input_with(mut a, .Wheel { x: 300.0, y: 350.0, dy: 1.0 }, paint_app, step)
     assert a.viewport.level == 2 * glimpse.viewport.NOTCH - 16

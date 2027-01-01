@@ -156,13 +156,13 @@ pub fn Gallery.show(mut g: Gallery, mut a: glimpse.app.App) -> bool {
     let .Some(e) = g.entries.try_remove(i) else { return false }
     match e.shot {
         .Ok(shot) => {
-            a.extent = shot.size
+            a.present(shot.size)
             a.adaptive = shot.plain
             a.adaptive_gray = shot.gray
             a.notice = ""
         }
         .Err(why) => {
-            a.extent = glimpse.viewport.Extent { w: 0, h: 0 }
+            a.present(glimpse.viewport.Extent { w: 0, h: 0 })
             a.notice = "Cannot show ${glimpse.library.base_name(current)}: $why."
         }
     }

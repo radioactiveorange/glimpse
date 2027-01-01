@@ -25,7 +25,9 @@ test "settings survive a restart" {
     provide { std.sys.MemFs } {
         let _ = visit([.ToggleGray, .CycleBackground, .CycleBackground, .ToggleHistory, .OpenFolder, .Timer(.Every(120)), .Start])?
         let a = restarted()
-        assert a.gray && a.history && a.background == .Adaptive
+        assert a.gray && a.history && a.background == .Adaptive && a.smooth
+        let _ = visit([.ToggleSmooth])?
+        assert !restarted().smooth
         a.update(.OpenFolder)
         assert a.setup.timer == .Every(120)
         let _ = visit([.OpenFolder, .Timer(.Custom), .Seconds("45"), .Start])?

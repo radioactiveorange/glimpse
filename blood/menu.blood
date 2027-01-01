@@ -53,6 +53,7 @@ pub fn items(a: glimpse.app.App, m: Menu) -> Vec<Item> {
             turn("‹ Back", m, .Main),
             .Rule,
             entry("Grayscale", .ToggleGray, true, a.gray),
+            entry("Anti-aliasing", .ToggleSmooth, true, a.smooth),
             entry("Flip horizontally", .FlipAcross, true, a.flipped_across),
             entry("Flip vertically", .FlipDown, true, a.flipped_down),
         ]

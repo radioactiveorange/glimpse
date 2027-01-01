@@ -72,6 +72,22 @@ priv fn halve(img: image.Image) -> image.Image {
     image.Image { w: out_w.to_u32(), h: out_h.to_u32(), pixels }
 }
 
+/// `img` with every pixel as a square of `n` by `n`.
+pub fn enlarge(img: image.Image, n: u64) -> image.Image {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(w * n * h * n * 4)
+    let row: Vec<u8> = Vec.filled(w * n * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let color = std.bytes.load_u32_le(img.pixels, (y * w + x) * 4)
+            for i in 0..n { std.bytes.store_u32_le_slice(mut row, (x * n + i) * 4, color) }
+        }
+        for _i in 0..n { pixels.push_bytes(row) }
+    }
+    image.Image { w: (w * n).to_u32(), h: (h * n).to_u32(), pixels }
+}
+
 /// `img` at tier `lod`. The GPU draws images without mipmaps, so a photo shown small needs this
 /// to stay smooth.
 pub fn scaled(img: image.Image, lod: image.Lod) -> image.Image fails { image.Error } {

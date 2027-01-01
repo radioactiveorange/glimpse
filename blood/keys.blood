@@ -25,6 +25,7 @@ pub fn all() -> Vec<Shortcut> {
         plain("F", "Flip horizontally", letter('f'), .FlipAcross),
         plain("V", "Flip vertically", letter('v'), .FlipDown),
         plain("G", "Grayscale", letter('g'), .ToggleGray),
+        plain("A", "Anti-aliasing: smooth or sharp pixels", letter('a'), .ToggleSmooth),
         plain("B", "Next background", letter('b'), .CycleBackground),
         plain("H", "History panel", letter('h'), .ToggleHistory),
         Shortcut {

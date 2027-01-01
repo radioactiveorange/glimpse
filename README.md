@@ -21,6 +21,7 @@ Glimpse is written in [Blood](https://blood-lang.org/) and runs on **Linux**.
 - **Natural sorting**: `image2.jpg` comes before `image10.jpg`
 - **Timer** from 5 seconds to an hour, with play, pause and stop
 - **Zoom, pan, flip and grayscale**
+- **Pixel art**: small images start at their own size, and stay sharp in a zoom with anti-aliasing off
 - **Background** in black, gray, or a dark color taken from the image
 - **History** with thumbnails
 - JPG, PNG, BMP and GIF files, in subfolders too
@@ -66,6 +67,7 @@ You can also name a folder or a collection: `glimpse ~/Pictures` or `glimpse "Co
 | Left, Right | previous, next image |
 | Space | start or pause the timer |
 | F, V, G | flip across, flip down, grayscale |
+| A | anti-aliasing: smooth or sharp pixels |
 | B, H | background, history panel |
 | Ctrl + / - / 0 | zoom in, out, reset |
 | Wheel | zoom at the pointer |

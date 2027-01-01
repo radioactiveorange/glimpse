@@ -2,10 +2,14 @@ namespace glimpse.viewport
 
 const WINDOW: Extent = Extent { w: 1000, h: 500 }
 
-test "fit keeps the shape and touches the window" {
-    assert fit(Extent { w: 4000, h: 1000 }, WINDOW) == Extent { w: 1000, h: 250 }
-    assert fit(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 500, h: 500 }
-    assert fit(Extent { w: 0, h: 9 }, WINDOW) == Extent { w: 0, h: 0 }
+test "a large image fits the window, and a small one keeps its own size" {
+    assert fit(Extent { w: 4000, h: 1000 }, WINDOW, 1.0) == Size { w: 1000.0, h: 250.0 }
+    assert fit(Extent { w: 1000, h: 1000 }, WINDOW, 1.0) == Size { w: 500.0, h: 500.0 }
+    assert fit(Extent { w: 100, h: 60 }, WINDOW, 1.0) == Size { w: 100.0, h: 60.0 }
+    assert fit(Extent { w: 0, h: 9 }, WINDOW, 1.0) == Size { w: 0.0, h: 0.0 }
+    // A pixel of the image is a pixel of the screen, also when that has two of them in a point.
+    assert fit(Extent { w: 100, h: 60 }, WINDOW, 2.0) == Size { w: 50.0, h: 30.0 }
+    assert fit(Extent { w: 4000, h: 1000 }, WINDOW, 2.0) == Size { w: 1000.0, h: 250.0 }
 }
 
 const PHOTO: Extent = Extent { w: 4000, h: 1000 }
@@ -15,55 +19,131 @@ priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
 test "a notch zooms by a quarter from what is on screen, for large and small images" {
     let v = Viewport { level: NOTCH }
     assert near(v.scale(), 1.25)
-    assert v.shown(PHOTO, WINDOW) == Extent { w: 1250, h: 313 }
-    assert v.shown(Extent { w: 100, h: 100 }, WINDOW) == Extent { w: 625, h: 625 }
+    let large = v.shown(PHOTO, WINDOW, 1.0)
+    assert near(large.w, 1250.0) && near(large.h, 312.5)
+    let small = v.shown(Extent { w: 100, h: 60 }, WINDOW, 1.0)
+    assert near(small.w, 125.0) && near(small.h, 75.0)
     let half: Viewport = Viewport { level: NOTCH / 2 }
     assert near(half.scale() * half.scale(), 1.25)
 }
 
 test "zooming in and out returns to exactly fit and stops at the limits" {
     let v = Viewport {}
-    for by in [NOTCH, NOTCH, 7, -NOTCH, -7, -NOTCH] { v.zoom(by, 300.0, -100.0, PHOTO, WINDOW) }
+    for by in [NOTCH, NOTCH, 7, -NOTCH, -7, -NOTCH] { v.zoom(by, 300.0, -100.0, PHOTO, WINDOW, 1.0) }
     assert v == Viewport {}
-    for _i in 0..50 { v.zoom(-NOTCH, 0.0, 0.0, PHOTO, WINDOW) }
+    for _i in 0..50 { v.zoom(-NOTCH, 0.0, 0.0, PHOTO, WINDOW, 1.0) }
     assert near(v.scale(), 0.1)
-    for _i in 0..50 { v.zoom(NOTCH, 0.0, 0.0, PHOTO, WINDOW) }
+    for _i in 0..50 { v.zoom(NOTCH, 0.0, 0.0, PHOTO, WINDOW, 1.0) }
     assert (v.scale() - 10.0).abs() < 0.01
 }
 
+test "an image of any size zooms in until it is ten times larger than the window" {
+    for (w, h) in [(16u64, 16u64), (320, 100), (999, 499), (4000, 1000), (1, 1)] {
+        let v = Viewport {}
+        let image = Extent { w, h }
+        for _i in 0..60 { v.zoom(NOTCH, 0.0, 0.0, image, WINDOW, 1.0) }
+        let shown = v.shown(image, WINDOW, 1.0)
+        let part = std.num.max(shown.w / 1000.0, shown.h / 500.0)
+        assert part > 9.9 && part < 10.1
+        for _i in 0..90 { v.zoom(-NOTCH, 0.0, 0.0, image, WINDOW, 1.0) }
+        assert near(v.scale(), 0.1)
+    }
+}
+
+priv fn grain(level: i64, w: u64, h: u64) -> u64 {
+    Room { viewport: Viewport { level }, stage: WINDOW }.grain(Extent { w, h })
+}
+
+test "a copy for sharp pixels has as many as the screen shows, up to a limit" {
+    // Nothing is enlarged at its own size, and a large photo is not either.
+    assert grain(0, 100, 60) == 1 && grain(0, 4000, 1000) == 1 && grain(NOTCH, 4000, 1000) == 1
+    // 1.25, 1.95 and 3.05 times larger.
+    assert grain(NOTCH, 100, 60) == 2 && grain(3 * NOTCH, 100, 60) == 2 && grain(5 * NOTCH, 100, 60) == 4
+    for (w, h) in [(16u64, 16u64), (320, 200), (2000, 900), (3999, 2), (9000, 9000), (8192, 1)] {
+        let n = grain(9000, w, h)
+        assert n >= 1 && (n == 1 || w * n <= COPY_SIDE && h * n <= COPY_SIDE && w * n * h * n <= COPY_LIMIT)
+    }
+    assert grain(9000, 16, 16) == 250 && grain(9000, 320, 200) == 15 && grain(0, 0, 0) == 1
+    // The screen's pixels count, not points.
+    let fine = Room { viewport: Viewport { level: 3 * NOTCH }, stage: WINDOW, scale: 2.0 }
+    assert fine.grain(Extent { w: 100, h: 60 }) == 2
+}
+
+test "a small zoomed image can be moved while it fits in the window" {
+    let v = Viewport { level: 3 * NOTCH }
+    v.pan(60, -40, Extent { w: 100, h: 60 }, WINDOW, 1.0)
+    assert v.pan_x == 60.0 && v.pan_y == -40.0
+}
+
 /// Where along the image the window shows `x`, from 0 to 1.
-priv fn along(v: Viewport, x: f32) -> f32 { (x - v.pan_x) / v.shown(PHOTO, WINDOW).w.to_f32() + 0.5 }
+priv fn along(v: Viewport, x: f32) -> f32 { (x - v.pan_x) / v.shown(PHOTO, WINDOW, 1.0).w + 0.5 }
 
 test "the point under the pointer stays there, also when the pointer moves in between" {
     let v = Viewport {}
     let at = along(v, 200.0)
-    for _i in 0..5 { v.zoom(NOTCH, 200.0, 0.0, PHOTO, WINDOW) }
+    for _i in 0..5 { v.zoom(NOTCH, 200.0, 0.0, PHOTO, WINDOW, 1.0) }
     assert (along(v, 200.0) - at).abs() < 0.001
     let other = along(v, -350.0)
-    for _i in 0..2 { v.zoom(-NOTCH, -350.0, 0.0, PHOTO, WINDOW) }
+    for _i in 0..2 { v.zoom(-NOTCH, -350.0, 0.0, PHOTO, WINDOW, 1.0) }
     assert (along(v, -350.0) - other).abs() < 0.001
 }
 
 test "zooming leaves no gap that the image can fill, and centers it where it fits" {
     let v = Viewport {}
-    for _i in 0..3 { v.zoom(NOTCH, 400.0, 240.0, PHOTO, WINDOW) }
+    for _i in 0..3 { v.zoom(NOTCH, 400.0, 240.0, PHOTO, WINDOW, 1.0) }
     // 1953 x 488 points in a window of 1000 x 500: only the width is cut off.
     assert v.pan_x < -300.0 && v.pan_y == 0.0
     // At the far left on the way out, the right edge would come inside the window.
-    for _i in 0..2 { v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW) }
+    for _i in 0..2 { v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW, 1.0) }
     assert v.pan_x >= -125.0 && v.pan_x <= 125.0
-    v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW)
+    v.zoom(-NOTCH, -500.0, 0.0, PHOTO, WINDOW, 1.0)
     assert v == Viewport {}
 }
 
 test "panning stops at the image edge when zoomed, and at a quarter window when not" {
     let image = Extent { w: 4000, h: 1000 }
     let v = Viewport { level: 3 * NOTCH }
-    v.pan(9999, -9999, image, WINDOW)
-    assert v.pan_x == 526.0 && v.pan_y == -44.0 && v.dragged_x == 526.0 && v.dragged_y == -44.0
+    v.pan(9999, -9999, image, WINDOW, 1.0)
+    // 1953.125 x 488.28 points in a window of 1000 x 500, and 50 more.
+    assert near(v.pan_x, 526.56) && near(v.pan_y, -44.14) && v.dragged_x == v.pan_x && v.dragged_y == v.pan_y
     let w = Viewport {}
-    w.pan(-9999, 9999, image, WINDOW)
+    w.pan(-9999, 9999, image, WINDOW, 1.0)
     assert w.pan_x == -125.0 && w.pan_y == 125.0
     w.reset()
     assert w.pan_x == 0.0 && w.pan_y == 0.0 && w.level == 0
+}
+
+test "the next image keeps the zoom, but is not larger in the window than the last one" {
+    let sprite = Extent { w: 20, h: 10 }
+    let photo = Extent { w: 4000, h: 1000 }
+    let fills = filling(sprite, WINDOW, 1.0)
+    assert near((Viewport { level: fills }).shown(sprite, WINDOW, 1.0).w / 1000.0, 1.0)
+    // From a photo: the same steps.
+    assert carried(3 * NOTCH, photo, photo, WINDOW, 1.0) == 3 * NOTCH
+    assert carried(3 * NOTCH, photo, sprite, WINDOW, 1.0) == 3 * NOTCH
+    // From a sprite that fills the window, and one that is larger: the photo does the same.
+    assert carried(fills, sprite, photo, WINDOW, 1.0) == 0
+    assert carried(fills + NOTCH, sprite, photo, WINDOW, 1.0) == NOTCH
+    assert carried(fills, sprite, sprite, WINDOW, 1.0) == fills
+    let double = Extent { w: 40, h: 20 }
+    assert carried(fills, sprite, double, WINDOW, 1.0) == filling(double, WINDOW, 1.0)
+    // From a sprite that is only a little larger, and from a zoom out.
+    assert carried(2 * NOTCH, sprite, photo, WINDOW, 1.0) == 0
+    assert carried(-2 * NOTCH, sprite, photo, WINDOW, 1.0) == -2 * NOTCH
+}
+
+test "the next photo keeps its place, and a small image is not left at the edge" {
+    let photo = Extent { w: 4000, h: 1000 }
+    let sprite = Extent { w: 20, h: 10 }
+    let v = Viewport { level: 3 * NOTCH, pan_x: 400.0, pan_y: -40.0 }
+    let w = v
+    v.carry(3 * NOTCH, photo, photo, WINDOW, 1.0)
+    assert v == w
+    v.carry(3 * NOTCH, photo, sprite, WINDOW, 1.0)
+    assert v.level == 3 * NOTCH && v.pan_x == 0.0 && v.pan_y == 0.0
+    // One that is larger than the window keeps its place too, as far as it has no gap.
+    let deep = filling(sprite, WINDOW, 1.0) + 3 * NOTCH
+    let x = Viewport { level: deep, pan_x: 400.0, pan_y: 9999.0 }
+    x.carry(deep, sprite, sprite, WINDOW, 1.0)
+    assert x.pan_x == 400.0 && near(x.pan_y, (x.shown(sprite, WINDOW, 1.0).h - 500.0) / 2.0)
 }

@@ -26,6 +26,7 @@ file dialog on Linux.
 | Left, Right | previous, next image |
 | Space | start or pause the timer |
 | F, V, G | flip across, flip down, grayscale |
+| A | anti-aliasing: smooth or sharp pixels |
 | B, H | background, history panel |
 | Ctrl + / - / 0 | zoom in, out, reset |
 | Wheel | zoom at the pointer |
@@ -37,11 +38,15 @@ file dialog on Linux.
 When the timer moves on, or on Random, the next image starts without zoom, flips and grayscale. Left
 and Right keep them.
 
+An image that is smaller than the window starts at its own size, one pixel of the screen for each of
+its own. When Left or Right goes from a zoomed small image to a larger one, that one takes up no more
+of the window than the small one did.
+
 ## Settings
 
-The background, grayscale, the history panel, the timer interval and the last folder are saved in
-`glimpse/blood.json` in the user's config folder (`~/.config` on Linux). The Python app keeps its own
-settings file, and neither app reads the other's.
+The background, grayscale, anti-aliasing, the history panel, the timer interval and the last folder
+are saved in `glimpse/blood.json` in the user's config folder (`~/.config` on Linux). The Python app
+keeps its own settings file, and neither app reads the other's.
 
 ## Files
 

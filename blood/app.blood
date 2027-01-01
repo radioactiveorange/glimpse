@@ -99,6 +99,7 @@ pub enum Msg {
     FlipAcross
     FlipDown
     ToggleGray
+    ToggleSmooth
     CycleBackground
     ToggleHistory
     Random
@@ -153,6 +154,9 @@ pub struct App {
     pub icons: glimpse.icons.Icons = glimpse.icons.Icons {}
     /// Size of the image on screen, zero when there is none.
     pub extent: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 0, h: 0 }
+    /// The zoom that the user chose last, and the size of the image it was for.
+    priv chosen: i64 = 0
+    priv chosen_for: glimpse.viewport.Extent = glimpse.viewport.Extent { w: 0, h: 0 }
     pub texture: ui.ImageId = ui.ImageId.none()
     pub background: Background = .Black
     /// The adaptive background for the image, and for its gray version.
@@ -175,6 +179,8 @@ pub struct App {
     pub flipped_across: bool = false
     pub flipped_down: bool = false
     pub gray: bool = false
+    /// Whether enlarged images are smooth. Otherwise their pixels are sharp squares.
+    pub smooth: bool = true
     pub history: bool = false
     pub strip: glimpse.strip.Strip = glimpse.strip.Strip.new()
     pub thumbs: glimpse.thumbs.Thumbs = glimpse.thumbs.Thumbs.new()
@@ -233,8 +239,14 @@ priv fn App.wait(mut a: App) {
     a.notice = "Loading ${glimpse.library.base_name(current)}"
 }
 
+/// Puts an image of `size` on the stage, zero for none. Without one, the zoom is as for a photo.
+pub fn App.present(mut a: App, size: glimpse.viewport.Extent) {
+    a.viewport.carry(a.chosen, a.chosen_for, size, a.stage(), a.scale)
+    a.extent = size
+}
+
 priv fn App.clear_stage(mut a: App) {
-    a.extent = glimpse.viewport.Extent { w: 0, h: 0 }
+    a.present(glimpse.viewport.Extent { w: 0, h: 0 })
     a.picture = ""
 }
 
@@ -250,6 +262,7 @@ pub fn App.apply(mut a: App, s: glimpse.settings.Settings) {
     a.background = .Black
     for b in [Background.Gray, Background.Adaptive] { if b.label() == s.bg_mode { a.background = b } }
     a.gray = s.grayscale_enabled
+    a.smooth = s.antialiasing_enabled
     a.history = s.show_history_panel
     let sane = s.timer_interval >= glimpse.form.MIN_SECONDS && s.timer_interval <= glimpse.form.MAX_SECONDS
     a.interval = if sane { s.timer_interval } else { 0 }
@@ -260,6 +273,7 @@ pub fn App.settings(a: App) -> glimpse.settings.Settings {
     glimpse.settings.Settings {
         bg_mode: a.background.label()
         grayscale_enabled: a.gray
+        antialiasing_enabled: a.smooth
         show_history_panel: a.history
         timer_interval: a.interval
         last_folder: a.last_folder.clone()
@@ -286,6 +300,9 @@ pub fn App.stage(a: App) -> glimpse.viewport.Extent {
 pub fn App.room(a: App) -> glimpse.viewport.Room {
     glimpse.viewport.Room { viewport: a.viewport, stage: a.stage(), scale: a.scale }
 }
+
+/// How many times to enlarge the photo before it is drawn.
+pub fn App.grain(a: App) -> u64 { if a.smooth { 1 } else { a.room().grain(a.extent) } }
 
 priv fn App.space(a: App) -> glimpse.strip.Space {
     glimpse.strip.Space { rows: a.session.trail().len(), height: std.num.max(a.window.h, 2 * MARGIN) - 2 * MARGIN }
@@ -353,13 +370,20 @@ priv fn App.show(mut a: App, screen: Screen, focus: Option<Field>) {
 }
 
 priv fn App.zoom(mut a: App, by: i64, x: f32, y: f32) {
-    a.viewport.zoom(by, x, y, a.extent, a.stage())
+    a.viewport.zoom(by, x, y, a.extent, a.stage(), a.scale)
+    a.chosen = a.viewport.level
+    a.chosen_for = a.extent
     a.gliding = GLIDE
 }
 
-/// Shows the image as it is in its file, whole and centered.
-priv fn App.undo_changes(mut a: App) {
+priv fn App.unzoom(mut a: App) {
     a.viewport.reset()
+    a.chosen = 0
+}
+
+/// Shows the image as it is in its file, not zoomed and centered.
+priv fn App.undo_changes(mut a: App) {
+    a.unzoom()
     a.flipped_across = false
     a.flipped_down = false
     a.gray = false
@@ -436,13 +460,13 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .ZoomIn => a.zoom(glimpse.viewport.NOTCH, 0.0, 0.0)
         .ZoomOut => a.zoom(-glimpse.viewport.NOTCH, 0.0, 0.0)
         .Zoom { by, x, y } => a.zoom(by, x, y)
-        .ResetZoom => { a.viewport.reset(); a.gliding = GLIDE }
+        .ResetZoom => { a.unzoom(); a.gliding = GLIDE }
         .Rest => a.gliding -= std.num.min(a.gliding, 1)
         .Grab { x, y } => { a.grab = .Some((x, y)); a.idle = 0 }
         .Drag { x, y } => {
             if a.grab is .Some(from) {
                 let stage = a.stage()
-                a.viewport.pan(x - from.0, y - from.1, a.extent, stage)
+                a.viewport.pan(x - from.0, y - from.1, a.extent, stage, a.scale)
                 a.grab = .Some((x, y))
             }
             a.idle = 0
@@ -452,6 +476,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .FlipAcross => a.flipped_across = !a.flipped_across
         .FlipDown => a.flipped_down = !a.flipped_down
         .ToggleGray => a.gray = !a.gray
+        .ToggleSmooth => a.smooth = !a.smooth
         .CycleBackground => a.background = match a.background {
             .Black => .Gray
             .Gray => .Adaptive

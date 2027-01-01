@@ -49,6 +49,19 @@ test "flips of an even and an odd size match a slow flip" {
     }
 }
 
+test "enlarging makes a square of every pixel" {
+    let img = sample()
+    img.pixels[3] = 9
+    let big = enlarge(img, 3)
+    assert big.w == 9 && big.h == 6 && big.pixels.len() == 9 * 6 * 4
+    for y in 0..6u64 {
+        for x in 0..9u64 {
+            for c in 0..4u64 { assert big.pixels[(y * 9 + x) * 4 + c] == img.pixels[(y / 3 * 3 + x / 3) * 4 + c] }
+        }
+    }
+    assert enlarge(img, 1).pixels == img.pixels
+}
+
 test "halving averages blocks and drops an odd edge" {
     let half = halve(sample())
     assert half.w == 1 && half.h == 1

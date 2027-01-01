@@ -14,6 +14,8 @@ pub struct Look {
     pub tier: image.Lod = .Natural
     /// Whether the image had all the pixels that the tier needs.
     pub sharp: bool = true
+    /// How many times the image was enlarged to keep its pixels sharp.
+    pub grain: u64 = 1
 }
 
 pub fn main() -> u8 {
@@ -147,20 +149,24 @@ pub fn upload(mut a: glimpse.app.App, mut g: glimpse.gallery.Gallery, mut look: 
     if a.extent.w == 0 { return false }
     let tier = a.room().tier(a.extent)
     let sharp = if g.shot(a.picture) is .Some(s) { s.sharp(tier) } else { return false }
-    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier, sharp }
+    let want = Look { picture: a.picture.clone(), across: a.flipped_across, down: a.flipped_down, gray: a.gray, tier, sharp, grain: a.grain() }
     if want == look { return false }
     // While the image shrinks, the larger copy still fits it better. Making the smaller one takes
     // a moment, which would show in the middle of a zoom.
-    if a.gliding > 0 && edge(tier) < edge(look.tier) && want == (Look { tier, sharp, ..look.clone() }) { return false }
+    let (now, before) = (edge(tier), edge(look.tier))
+    let smaller = now <= before && want.grain <= look.grain && (now < before || want.grain < look.grain)
+    if a.gliding > 0 && smaller && want == (Look { tier, sharp, grain: want.grain, ..look.clone() }) { return false }
     g.fit(a.picture, tier)
     let .Some(shot) = g.shot(a.picture) else { return false }
     let img = shot.shown()
-    if a.gray || a.flipped_across || a.flipped_down {
+    if a.gray || a.flipped_across || a.flipped_down || want.grain > 1 {
         let changed = img.to_owned()
         if a.gray { glimpse.pixels.grayscale(mut changed) }
         if a.flipped_across { glimpse.pixels.flip_across(mut changed) }
         if a.flipped_down { glimpse.pixels.flip_down(mut changed) }
-        a.texture = sh.replace_image(a.texture, changed.pixels, img.w.to_u64(), img.h.to_u64())
+        // Blood always smooths what it draws larger, so sharp pixels have to be large already.
+        if want.grain > 1 { changed = glimpse.pixels.enlarge(changed, want.grain) }
+        a.texture = sh.replace_image(a.texture, changed.pixels, changed.w.to_u64(), changed.h.to_u64())
     } else {
         a.texture = sh.replace_image(a.texture, img.pixels, img.w.to_u64(), img.h.to_u64())
     }

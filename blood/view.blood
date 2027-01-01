@@ -177,25 +177,51 @@ priv fn react(a: glimpse.app.App, e: ui.InputEvent) -> ui.Reply<glimpse.app.Msg>
     }
 }
 
-/// The image, moved off center by padding the opposite side with twice the pan distance. A zoom
-/// glides to its size and place, but a drag moves the image at once. Another image has springs of
-/// its own, so it does not glide in from where the last one was.
+/// The image. A zoom glides to its size and place, but a drag moves the image at once. Another
+/// image has springs of its own, so it does not glide in from where the last one was.
 priv fn picture(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
     let port = a.viewport
-    let fitted = glimpse.viewport.fit(a.extent, a.stage())
+    let fitted = glimpse.viewport.fit(a.extent, a.stage(), a.scale)
     // In thousandths, because a spring stops as soon as it is within a thousandth.
-    let scale = v.spring("scale ${a.picture}", port.scale() * 1000.0, ZOOM) / 1000.0
-    let size = ui.Size { w: fitted.w.to_f32() * scale, h: fitted.h.to_f32() * scale }
-    let x = (v.spring("x ${a.picture}", port.pan_x - port.dragged_x, ZOOM) + port.dragged_x) * 2.0
-    let y = (v.spring("y ${a.picture}", port.pan_y - port.dragged_y, ZOOM) + port.dragged_y) * 2.0
-    v.spacer("before", .Fixed { pt: std.num.max(x, 0.0) }, .Fixed { pt: 0.0 })
-    v.col("down", ui.Box.fixed(size.w, size.h + std.num.max(y, -y))) { mut v =>
-        v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(y, 0.0) })
-        v.image("image", size, a.texture)
-        v.spacer("below", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(-y, 0.0) })
+    let zoom = v.spring("scale ${a.picture}", port.scale() * 1000.0, ZOOM) / 1000.0
+    let x = v.spring("x ${a.picture}", port.pan_x - port.dragged_x, ZOOM) + port.dragged_x
+    let y = v.spring("y ${a.picture}", port.pan_y - port.dragged_y, ZOOM) + port.dragged_y
+    // At rest, the image covers whole pixels of the screen, or a small one would look blurred. The
+    // way there is corrected by the same part of a pixel, so that it does not end with a jerk.
+    let goal = port.shown(a.extent, a.stage(), a.scale)
+    let w = fitted.w * zoom + nudge(a, goal.w)
+    let h = fitted.h * zoom + nudge(a, goal.h)
+    // The space beside and above the image when it is in the middle.
+    let beside = margin(a.stage().w, w)
+    let over = margin(a.stage().h, h)
+    let left = beside + x + nudge(a, margin(a.stage().w, a.whole(goal.w)) + port.pan_x)
+    let top = over + y + nudge(a, margin(a.stage().h, a.whole(goal.h)) + port.pan_y)
+    if left >= 0.0 && top >= 0.0 && left <= 2.0 * beside && top <= 2.0 * over {
+        v.spacer("before", .Fixed { pt: left }, .Fixed { pt: 0.0 })
+        v.col("down", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+            v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: top })
+            v.image("image", ui.Size { w, h }, a.texture)
+        }
+        v.spacer("after", .Fill, .Fixed { pt: 0.0 })
+        return
     }
-    v.spacer("after", .Fixed { pt: std.num.max(-x, 0.0) }, .Fixed { pt: 0.0 })
+    // Nothing can start outside the window. So the image stays in the middle, and room on one side,
+    // twice as wide as the way to go, moves it from there.
+    let (x, y) = (left - beside, top - over)
+    v.spacer("before", .Fixed { pt: std.num.max(2.0 * x, 0.0) }, .Fixed { pt: 0.0 })
+    v.col("down", ui.Box.fixed(w, h + 2.0 * y.abs())) { mut v =>
+        v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(2.0 * y, 0.0) })
+        v.image("image", ui.Size { w, h }, a.texture)
+        v.spacer("below", .Fixed { pt: 0.0 }, .Fixed { pt: std.num.max(-2.0 * y, 0.0) })
+    }
+    v.spacer("after", .Fixed { pt: std.num.max(-2.0 * x, 0.0) }, .Fixed { pt: 0.0 })
 }
+
+/// The space on one side of something `long` in the middle of a window whose stage is `stage`.
+priv fn margin(stage: u64, long: f32) -> f32 { (stage.to_f32() - long) / 2.0 + glimpse.app.MARGIN.to_f32() }
+
+/// The way from `points` to the nearest whole pixel.
+priv fn nudge(a: glimpse.app.App, points: f32) -> f32 { a.whole(points) - points }
 
 priv fn overlay(a: glimpse.app.App, mut v: ui.View<glimpse.app.Msg>) {
     let on = a.countdown.state != .Off

@@ -1,11 +1,12 @@
 /// The choices that last from one run to the next, in a JSON file. The keys and values are the
-/// ones of the Python app that Glimpse was up to 1.7.1.
+/// ones of the Python app that Glimpse was up to 1.7.1, which did not have `antialiasing_enabled`.
 namespace glimpse.settings
 
 @derive(Eq, Show, std.Json)
 pub struct Settings {
     pub bg_mode: str = "Black"
     pub grayscale_enabled: bool = false
+    pub antialiasing_enabled: bool = true
     pub show_history_panel: bool = false
     /// Seconds per image that the viewing settings start with. Zero is no timer.
     pub timer_interval: u64 = 0

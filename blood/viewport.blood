@@ -5,19 +5,28 @@ namespace glimpse.viewport
 pub const NOTCH: i64 = 384
 /// How much larger one notch makes the image.
 const RATIO: f32 = 1.25
-/// The most steps in or out, which is ten times larger or smaller than at fit.
+/// Steps that make the image ten times larger or smaller.
 const MOST: i64 = 3962
 /// How far past the window edge a zoomed image can be dragged.
-const PAN_SLACK: i64 = 50
+const PAN_SLACK: f32 = 50.0
+/// The most pixels in an enlarged copy of an image, which is 64 million bytes.
+const COPY_LIMIT: u64 = 16_000_000
+/// The longest side of an enlarged copy. Every graphics card can draw that.
+const COPY_SIDE: u64 = 8192
 
+/// The size of an image in its own pixels, or of a part of the window in points.
 @derive(Copy, Eq, Show)
 pub struct Extent { pub w: u64, pub h: u64 }
 
+/// A size on screen in points, which need not be whole.
+@derive(Copy, Eq, Show)
+pub struct Size { pub w: f32, pub h: f32 }
+
 /// Zoom is kept in steps, each a little larger than the last by the same ratio. So a notch looks
-/// equally large at any zoom, and going in and out returns to exactly fit.
+/// equally large at any zoom, and going in and out returns to exactly where it began.
 @derive(Copy, Eq, Show)
 pub struct Viewport {
-    /// Zero at fit.
+    /// Zero at the size that `fit` gives.
     pub level: i64 = 0
     /// From the middle of the window to the middle of the image, in points.
     pub pan_x: f32 = 0.0
@@ -27,29 +36,63 @@ pub struct Viewport {
     pub dragged_y: f32 = 0.0
 }
 
-/// How much larger than at fit the image is.
+/// How much larger the image is than when it is not zoomed.
 pub fn Viewport.scale(v: Viewport) -> f32 {
     if v.level == 0 { 1.0 } else { RATIO.pow(v.level.to_f32() / NOTCH.to_f32()) }
 }
 
 /// Zooms by `by` steps. The point of the image at `x`, `y`, which count from the middle of the
 /// window, stays there, unless that would leave a gap that the image can fill.
-pub fn Viewport.zoom(mut v: Viewport, by: i64, x: f32, y: f32, image: Extent, window: Extent) {
+pub fn Viewport.zoom(mut v: Viewport, by: i64, x: f32, y: f32, image: Extent, window: Extent, scale: f32) {
     let before = v.scale()
-    v.level = std.num.clamp(v.level + by, -MOST, MOST)
+    v.level = std.num.clamp(v.level + by, -MOST, farthest(image, window, scale))
     let grown = v.scale() / before
-    let shown = v.shown(image, window)
+    let shown = v.shown(image, window, scale)
     v.pan_x = within(x - (x - v.pan_x) * grown, shown.w, window.w)
     v.pan_y = within(y - (y - v.pan_y) * grown, shown.h, window.h)
 }
 
+/// The most steps in: until the image is ten times larger than the window.
+priv fn farthest(image: Extent, window: Extent, scale: f32) -> i64 { MOST + filling(image, window, scale) }
+
+/// The steps that make a small image fill the window. Zero for one that does so without a zoom.
+priv fn filling(image: Extent, window: Extent, scale: f32) -> i64 {
+    let size = fit(image, window, scale)
+    if size.w == 0.0 { return 0 }
+    let room = std.num.min(window.w.to_f32() / size.w, window.h.to_f32() / size.h)
+    (std.num.max(room, 1.0).ln() / RATIO.ln() * NOTCH.to_f32()).round().to_i64()
+}
+
+/// The steps for `image` when the user chose `level` for `old`: as many, but not so many that it
+/// takes up more of the window than `old` did. A small image needs many steps to fill the window,
+/// and a photo none.
+priv fn carried(level: i64, old: Extent, image: Extent, window: Extent, scale: f32) -> i64 {
+    let same = level - filling(old, window, scale) + filling(image, window, scale)
+    std.num.min(level, std.num.max(same, 0))
+}
+
+/// Sets the zoom for `image`, which comes on screen, from the `level` that the user chose for `old`.
+pub fn Viewport.carry(mut v: Viewport, level: i64, old: Extent, image: Extent, window: Extent, scale: f32) {
+    let steps = carried(level, old, image, window, scale)
+    if steps != v.level {
+        v.level = steps
+        v.center()
+    }
+    // A drag of a photo can be so far that a small image would be at the edge.
+    if filling(image, window, scale) > 0 {
+        let shown = v.shown(image, window, scale)
+        v.pan_x = within(v.pan_x, shown.w, window.w)
+        v.pan_y = within(v.pan_y, shown.h, window.h)
+    }
+}
+
 /// `pan`, or the nearest one that leaves no gap. An image smaller than the window is centered.
-priv fn within(pan: f32, shown: u64, window: u64) -> f32 {
-    let most = std.num.max(shown.to_f32() - window.to_f32(), 0.0) / 2.0
+priv fn within(pan: f32, shown: f32, window: u64) -> f32 {
+    let most = std.num.max(shown - window.to_f32(), 0.0) / 2.0
     std.num.clamp(pan, -most, most)
 }
 
-/// Fits the image to the window again, centered.
+/// Undoes the zoom, and centers the image.
 pub fn Viewport.reset(mut v: Viewport) {
     v.level = 0
     v.center()
@@ -60,35 +103,33 @@ pub fn Viewport.center(mut v: Viewport) {
     v.pan_y = 0.0
 }
 
-/// The largest size with the shape of `image` that fits in `window`.
-pub fn fit(image: Extent, window: Extent) -> Extent {
-    if image.w == 0 || image.h == 0 { return Extent { w: 0, h: 0 } }
-    let w = window.h * image.w / image.h
-    if w <= window.w {
-        Extent { w, h: window.h }
-    } else {
-        Extent { w: window.w, h: window.w * image.h / image.w }
-    }
+/// The size at which `image` is not zoomed: a pixel of the screen for each of its own, or as large
+/// as `window` allows. `scale` is the screen's pixels per point.
+pub fn fit(image: Extent, window: Extent, scale: f32) -> Size {
+    if image.w == 0 || image.h == 0 { return Size { w: 0.0, h: 0.0 } }
+    let full = Size { w: image.w.to_f32() / scale, h: image.h.to_f32() / scale }
+    let part = std.num.min(window.w.to_f32() / full.w, window.h.to_f32() / full.h)
+    if part >= 1.0 { full } else { Size { w: full.w * part, h: full.h * part } }
 }
 
 /// The size to draw `image` at.
-pub fn Viewport.shown(v: Viewport, image: Extent, window: Extent) -> Extent {
-    let fitted = fit(image, window)
-    let scale = v.scale()
-    Extent { w: (fitted.w.to_f32() * scale).round().to_u64(), h: (fitted.h.to_f32() * scale).round().to_u64() }
+pub fn Viewport.shown(v: Viewport, image: Extent, window: Extent, scale: f32) -> Size {
+    let size = fit(image, window, scale)
+    let zoom = v.scale()
+    Size { w: size.w * zoom, h: size.h * zoom }
 }
 
 /// Moves the image by a drag, and keeps part of it in the window.
-pub fn Viewport.pan(mut v: Viewport, dx: i64, dy: i64, image: Extent, window: Extent) {
-    let (limit_x, limit_y): (i64, i64) = if v.level > 0 {
-        let shown = v.shown(image, window)
+pub fn Viewport.pan(mut v: Viewport, dx: i64, dy: i64, image: Extent, window: Extent, scale: f32) {
+    let shown = v.shown(image, window, scale)
+    let (limit_x, limit_y): (f32, f32) = if v.level > 0 && (shown.w > window.w.to_f32() || shown.h > window.h.to_f32()) {
         (overhang(shown.w, window.w), overhang(shown.h, window.h))
     } else {
-        let limit = (std.num.min(window.w, window.h) / 4).to_i64()
+        let limit = (std.num.min(window.w, window.h) / 4).to_f32()
         (limit, limit)
     }
-    let x = std.num.clamp(v.pan_x + dx.to_f32(), -limit_x.to_f32(), limit_x.to_f32())
-    let y = std.num.clamp(v.pan_y + dy.to_f32(), -limit_y.to_f32(), limit_y.to_f32())
+    let x = std.num.clamp(v.pan_x + dx.to_f32(), -limit_x, limit_x)
+    let y = std.num.clamp(v.pan_y + dy.to_f32(), -limit_y, limit_y)
     v.dragged_x += x - v.pan_x
     v.dragged_y += y - v.pan_y
     v.pan_x = x
@@ -105,12 +146,25 @@ pub struct Room {
 
 /// The size tier of `photo` that looks sharp in this room.
 pub fn Room.tier(r: Room, photo: Extent) -> image.Lod {
-    let shown = r.viewport.shown(photo, r.stage)
-    let need_w = (shown.w.to_f32() * r.scale).to_u32()
-    let need_h = (shown.h.to_f32() * r.scale).to_u32()
+    let shown = r.viewport.shown(photo, r.stage, r.scale)
+    let need_w = (shown.w * r.scale).round().to_u32()
+    let need_h = (shown.h * r.scale).round().to_u32()
     image.lod_for(photo.w.to_u32(), photo.h.to_u32(), need_w, need_h)
 }
 
-priv fn overhang(shown: u64, window: u64) -> i64 {
-    std.num.max(std.i64.div_floor(shown.to_i64() - window.to_i64(), 2) + PAN_SLACK, 0)
+/// How many times to enlarge `photo` for its pixels to look like sharp squares. The screen blurs
+/// one pixel of the copy into the next, so the copy needs at least as many as the screen shows. It
+/// grows in doubles, so that a zoom rarely needs another.
+pub fn Room.grain(r: Room, photo: Extent) -> u64 {
+    if photo.w == 0 || photo.h == 0 { return 1 }
+    let zoom = r.viewport.shown(photo, r.stage, r.scale).w * r.scale / photo.w.to_f32()
+    let most = std.num.min(COPY_SIDE / std.num.max(photo.w, photo.h), (COPY_LIMIT / (photo.w * photo.h)).to_f64().sqrt().to_u64())
+    let n: u64 = 1
+    while n.to_f32() < zoom - 0.001 && n < most { n = std.num.min(n * 2, most) }
+    n
+}
+
+/// How far an image that covers the window can move, so that a strip of the window stays free.
+priv fn overhang(shown: f32, window: u64) -> f32 {
+    std.num.max((shown - window.to_f32()) / 2.0 + PAN_SLACK, 0.0)
 }

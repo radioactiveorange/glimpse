@@ -197,6 +197,34 @@ test "another window size or zoom fits the photo on screen again" {
     g.fit("gone", .Natural)
 }
 
+test "the zoom that the user chose returns with its image" {
+    let a = session()
+    let g = Gallery.new(LIMIT)
+    g.keep(a, "a", photo(16, 16))
+    g.keep(a, "b", photo(3000, 1000))
+    assert g.show(mut a)
+    for _i in 0..17 { a.update(.ZoomIn) }
+    let deep = 17 * glimpse.viewport.NOTCH
+    assert a.viewport.level == deep
+    // The photo is not 44 times larger, and the sprite is as before.
+    a.update(.Next)
+    assert g.show(mut a) && a.extent.w == 3000 && a.viewport.level < glimpse.viewport.NOTCH
+    a.update(.Previous)
+    assert g.show(mut a) && a.extent.w == 16 && a.viewport.level == deep
+    // While nothing is shown, a zoom starts from the size of a photo.
+    a.present(glimpse.viewport.Extent { w: 0, h: 0 })
+    a.update(.ZoomIn)
+    assert a.viewport.level < 2 * glimpse.viewport.NOTCH
+    a.present(glimpse.viewport.Extent { w: 3000, h: 1000 })
+    assert a.viewport.level < 2 * glimpse.viewport.NOTCH && a.viewport.level > 0
+    // A reset on the photo is for the sprite too.
+    a.update(.Next)
+    assert g.show(mut a)
+    a.update(.ResetZoom)
+    a.update(.Previous)
+    assert g.show(mut a) && a.viewport.level == 0
+}
+
 test "copies count toward the limit, and the photo on screen stays" {
     let a = session()
     // Two photos of 8 million bytes with copies of 2 million, but no room for a larger copy.
